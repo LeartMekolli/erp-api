@@ -68,49 +68,66 @@ export class UsersService {
         take: query.limit + 1,
       });
       const page = toPage(rows, query.limit, secret);
-      const ids = page.data.map((user) => user.id);
-
-      const { timezone } = await tx.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { timezone: true } });
-      const today = localDate(new Date(), timezone);
-      const roleRows = await tx.userRole.findMany({
-        where: { userId: { in: ids } },
-        select: { userId: true, role: { select: { id: true, name: true, isSystem: true } } },
-      });
-      const skillRows = await tx.userSkill.findMany({
-        where: { userId: { in: ids } },
-        select: {
-          userId: true,
-          expiresOn: true,
-          skill: { select: { id: true, name: true, archivedAt: true } },
-        },
-      });
-
-      const rolesOf = new Map<string, StaffUserResponse['roles']>();
-      for (const { userId, role } of roleRows) {
-        rolesOf.set(userId, [...(rolesOf.get(userId) ?? []), { id: role.id, name: role.name, is_system: role.isSystem }]);
-      }
-      const skillsOf = new Map<string, HeldSkillResponse[]>();
-      for (const { userId, expiresOn, skill } of skillRows.sort(
-        (a, b) => a.skill.name.localeCompare(b.skill.name) || a.skill.id.localeCompare(b.skill.id),
-      )) {
-        const day = expiresOn ? expiresOn.toISOString().slice(0, 10) : null;
-        skillsOf.set(userId, [
-          ...(skillsOf.get(userId) ?? []),
-          { id: skill.id, name: skill.name, expires_on: day, expired: day !== null && day < today, archived: skill.archivedAt !== null },
-        ]);
-      }
-
-      return {
-        data: page.data.map((user) =>
-          toStaffUserResponse(
-            user,
-            (rolesOf.get(user.id) ?? []).sort((a, b) => a.name.localeCompare(b.name)),
-            skillsOf.get(user.id) ?? [],
-          ),
-        ),
-        next_cursor: page.next_cursor,
-      };
+      return { data: await this.withRolesAndSkills(tx, tenantId, page.data), next_cursor: page.next_cursor };
     });
+  }
+
+  /** One staff member in the list's shape. Customer and partner people, and anyone outside the tenant, are not found. */
+  async get(tenantId: string, userId: string): Promise<StaffUserResponse> {
+    return this.prisma.inTenant(tenantId, async (tx) => {
+      const user = await tx.user.findFirst({ where: { id: userId, kind: 'staff' } });
+      if (!user) {
+        throw new NotFoundException('User not found');
+      }
+      const [response] = await this.withRolesAndSkills(tx, tenantId, [user]);
+      return response;
+    });
+  }
+
+  /** Each user with their roles (by name) and skills (by name); `expired` is judged on the workspace's today. */
+  private async withRolesAndSkills(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    users: Parameters<typeof toStaffUserResponse>[0][],
+  ): Promise<StaffUserResponse[]> {
+    const ids = users.map((user) => user.id);
+    const { timezone } = await tx.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { timezone: true } });
+    const today = localDate(new Date(), timezone);
+    const roleRows = await tx.userRole.findMany({
+      where: { userId: { in: ids } },
+      select: { userId: true, role: { select: { id: true, name: true, isSystem: true } } },
+    });
+    const skillRows = await tx.userSkill.findMany({
+      where: { userId: { in: ids } },
+      select: {
+        userId: true,
+        expiresOn: true,
+        skill: { select: { id: true, name: true, archivedAt: true } },
+      },
+    });
+
+    const rolesOf = new Map<string, StaffUserResponse['roles']>();
+    for (const { userId, role } of roleRows) {
+      rolesOf.set(userId, [...(rolesOf.get(userId) ?? []), { id: role.id, name: role.name, is_system: role.isSystem }]);
+    }
+    const skillsOf = new Map<string, HeldSkillResponse[]>();
+    for (const { userId, expiresOn, skill } of skillRows.sort(
+      (a, b) => a.skill.name.localeCompare(b.skill.name) || a.skill.id.localeCompare(b.skill.id),
+    )) {
+      const day = expiresOn ? expiresOn.toISOString().slice(0, 10) : null;
+      skillsOf.set(userId, [
+        ...(skillsOf.get(userId) ?? []),
+        { id: skill.id, name: skill.name, expires_on: day, expired: day !== null && day < today, archived: skill.archivedAt !== null },
+      ]);
+    }
+
+    return users.map((user) =>
+      toStaffUserResponse(
+        user,
+        (rolesOf.get(user.id) ?? []).sort((a, b) => a.name.localeCompare(b.name)),
+        skillsOf.get(user.id) ?? [],
+      ),
+    );
   }
 
   /** The privilege rules for acting on a person: not an owner unless the caller is one, not someone holding more. */

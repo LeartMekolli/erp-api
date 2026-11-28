@@ -363,10 +363,18 @@ describe('skills (Workflow 2, Task 1)', () => {
     const polishing = await createSkill(tenant.ownerToken, 'Polishing');
     const yesterday = dayFromToday(-1);
 
+    // The refusal names the skill and its place in the request, so the error sits under that skill's field.
     const refused = await call('put', `/users/${member.id}/skills`, tenant.ownerToken, {
-      skills: [{ skill_id: casting.id, expires_on: yesterday }],
+      skills: [
+        { skill_id: polishing.id, expires_on: dayFromToday(1) },
+        { skill_id: casting.id, expires_on: yesterday },
+      ],
     }).expect(400);
-    expect(refused.body).toMatchObject({ code: 'expires_in_past' });
+    expect(refused.body).toMatchObject({
+      code: 'expires_in_past',
+      skill_id: casting.id,
+      errors: [{ path: 'skills.1.expires_on', message: expect.any(String) }],
+    });
 
     await hold(tenant.id, tenant.ownerId, member.id, casting.id, yesterday);
     const kept = await call('put', `/users/${member.id}/skills`, tenant.ownerToken, {

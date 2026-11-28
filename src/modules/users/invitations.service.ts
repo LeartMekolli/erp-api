@@ -93,7 +93,7 @@ export class InvitationsService {
           email: input.email,
           expiresAt: invitation.expiresAt,
           createdAt: stored.createdAt,
-          role: { id: role.id, name: role.name },
+          role: { id: role.id, name: role.name, isSystem: role.isSystem },
           invitedBy: inviter,
         },
       };
@@ -175,7 +175,7 @@ export class InvitationsService {
           expiresAt: true,
           createdAt: true,
           invitedByUserId: true,
-          role: { select: { id: true, name: true } },
+          role: { select: { id: true, name: true, isSystem: true } },
         },
         orderBy: { id: 'desc' },
       });

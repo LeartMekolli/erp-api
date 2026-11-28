@@ -7,7 +7,7 @@ import { ApiDoc } from '../../docs/api-doc';
 import { CurrentTenant, CurrentUser } from '../identity/auth-context';
 import type { TenantAuth } from '../identity/auth-context';
 import { RequirePermission } from '../identity/route-markers';
-import { type StaffUserResponse, staffUserListResponseSchema } from './user-response';
+import { type StaffUserResponse, staffUserListResponseSchema, staffUserResponseSchema } from './user-response';
 import { UsersService } from './users.service';
 
 const listSchema = paginationQuerySchema.extend({
@@ -47,6 +47,24 @@ export class UsersController {
     @Query(new ZodValidationPipe(listSchema)) query: z.infer<typeof listSchema>,
   ): Promise<Page<StaffUserResponse>> {
     return this.users.list(tenantId, query);
+  }
+
+  // `GET /users/invitations` is not shadowed: InvitationsController is registered before this one (users.module.ts).
+  @ApiDoc({
+    summary: 'One staff member, in the same shape as an item of the users list.',
+    description:
+      'With their `roles` (by name, with `is_system`) and `skills` (by name), as `GET /users` answers them. ' +
+      'Someone outside the workspace, or a customer or partner person, is a 404.',
+    response: staffUserResponseSchema,
+    errors: [400, 404],
+  })
+  @RequirePermission('user.read')
+  @Get(':id')
+  get(
+    @CurrentTenant() tenantId: string,
+    @Param('id', new ZodValidationPipe(idSchema)) id: string,
+  ): Promise<StaffUserResponse> {
+    return this.users.get(tenantId, id);
   }
 
   @ApiDoc({

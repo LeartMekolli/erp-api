@@ -85,7 +85,7 @@ describe('invitations', () => {
     expect(response.body).toEqual({
       id: expect.any(String),
       email,
-      role: { id: memberRoleId, name: 'member' },
+      role: { id: memberRoleId, name: 'member', is_system: true },
       invited_by: { id: ownerId, name: 'Test User' },
       status: 'waiting',
       created_at: expect.any(String),

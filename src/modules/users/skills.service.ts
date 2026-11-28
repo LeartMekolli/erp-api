@@ -40,10 +40,26 @@ const dayOf = (date: Date) => date.toISOString().slice(0, 10);
 
 const emptyUsage = (): SkillUsage => ({ holders_count: 0, expiring_soon_count: 0, expired_count: 0, required_by: [] });
 
-/** A new or changed last day before the workspace's today is refused; `day` and `today` are `YYYY-MM-DD`. */
-function assertNotInPast(day: string | null, today: string): void {
-  if (day !== null && day < today) {
-    throw new BadRequestException({ code: 'expires_in_past', message: "A skill's last day can't be in the past" });
+/**
+ * A new or changed last day before the workspace's today is refused, naming each one by its place in the
+ * request (`skills.<i>.expires_on`) and the first one's `skill_id`. Days are `YYYY-MM-DD`.
+ */
+function assertNotInPast(
+  skills: { skill_id: string; expires_on: string | null }[],
+  isChanged: (held: { skill_id: string; expires_on: string | null }) => boolean,
+  today: string,
+): void {
+  const message = "A skill's last day can't be in the past";
+  const past = skills.flatMap((held, index) =>
+    held.expires_on !== null && held.expires_on < today && isChanged(held) ? [{ index, skill_id: held.skill_id }] : [],
+  );
+  if (past.length > 0) {
+    throw new BadRequestException({
+      code: 'expires_in_past',
+      message,
+      skill_id: past[0].skill_id,
+      errors: past.map(({ index }) => ({ path: `skills.${index}.expires_on`, message })),
+    });
   }
 }
 
@@ -200,16 +216,16 @@ export class SkillsService {
 
       // A skill the person already holds, sent unchanged, passes the archived and past-date checks.
       const current = new Map(before.map((held) => [held.skill_id, held.expires_on]));
-      const changed = skills.filter((held) => !current.has(held.skill_id) || current.get(held.skill_id) !== held.expires_on);
+      const isChanged = (held: { skill_id: string; expires_on: string | null }) =>
+        !current.has(held.skill_id) || current.get(held.skill_id) !== held.expires_on;
+      const changed = skills.filter(isChanged);
       const usable = await tx.skill.count({ where: { id: { in: changed.map((held) => held.skill_id) }, archivedAt: null } });
       if (usable !== changed.length) {
         throw new BadRequestException('Only skills in the catalogue that are not archived can be given');
       }
       const { timezone } = await tx.tenant.findUniqueOrThrow({ where: { id: auth.tenantId }, select: { timezone: true } });
       const today = localDate(new Date(), timezone);
-      for (const held of changed) {
-        assertNotInPast(held.expires_on, today);
-      }
+      assertNotInPast(skills, isChanged, today);
       const after = [...skills].sort((a, b) => a.skill_id.localeCompare(b.skill_id));
 
       await tx.userSkill.deleteMany({ where: { userId } });

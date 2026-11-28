@@ -8,7 +8,7 @@ import { PrismaService } from '../src/database/prisma.service';
 import { AccessTokenService } from '../src/modules/identity/access-token.service';
 import { permissionListResponseSchema } from '../src/modules/identity/permission-catalogue';
 import { roleListResponseSchema, roleResponseSchema } from '../src/modules/roles/role-response';
-import { staffUserListResponseSchema } from '../src/modules/users/user-response';
+import { staffUserListResponseSchema, staffUserResponseSchema } from '../src/modules/users/user-response';
 import { expectDocumented } from './documented';
 import { TEST_PASSWORD, createTestTenant, createTestUser, deleteTestTenants } from './factories';
 
@@ -150,6 +150,28 @@ describe('users and roles administration', () => {
         { id: casting, name: 'Casting', expires_on: yesterday, expired: true, archived: false },
         { id: zinc, name: 'Zinc', expires_on: null, expired: false, archived: true },
       ]);
+
+      // One person on their own answers the same item as the list.
+      const one = await call('get', `/users/${person.id}`, tenant.ownerToken).expect(200);
+      expectDocumented(staffUserResponseSchema, one.body);
+      expect(one.body).toEqual(listed);
+    });
+
+    it("reads one staff member, never someone from another workspace or a customer's person", async () => {
+      const tenant = await freshTenant();
+      const other = await freshTenant();
+      const customerPerson = await createTestUser(prisma, tenant.id, { roles: [] });
+      await prisma.inTenant(tenant.id, (tx) => tx.user.update({ where: { id: customerPerson.id }, data: { kind: 'customer' } }));
+
+      await call('get', `/users/${other.ownerId}`, tenant.ownerToken).expect(404);
+      await call('get', `/users/${customerPerson.id}`, tenant.ownerToken).expect(404);
+      await call('get', '/users/not-an-id', tenant.ownerToken).expect(400);
+      // The invitations list is its own route, not a person called "invitations".
+      await call('get', '/users/invitations', tenant.ownerToken).expect(200);
+
+      // Without View users (`user.read`) it is refused.
+      const roleless = await createTestUser(prisma, tenant.id, { roles: [] });
+      await call('get', `/users/${tenant.ownerId}`, await tokenFor(tenant.id, roleless.id)).expect(403);
     });
 
     it('searches name and email with q, ignoring case, and pages through the matches', async () => {

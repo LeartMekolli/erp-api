@@ -115,7 +115,8 @@ export class UserSkillsController {
     description:
       'Answers the skills the user now holds. An empty list takes every skill away. Nobody may change their ' +
       'own skills, an owner included (403 `own_skills`). An archived or unknown skill is a 400 and changes nothing, ' +
-      "and so is a last day before the workspace's today (400 `expires_in_past`); a skill the person already holds, " +
+      "and so is a last day before the workspace's today (400 `expires_in_past`, with `skill_id` of the first such skill " +
+      'and an `errors` entry at `skills.<index>.expires_on` for each); a skill the person already holds, ' +
       'sent with the same last day, is kept even if archived or expired. Skills must not repeat.',
     body: setSkillsSchema,
     response: userSkillListResponseSchema,

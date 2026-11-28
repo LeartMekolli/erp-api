@@ -9,7 +9,7 @@ export type InvitationEmailStatus = (typeof INVITATION_EMAIL_STATUSES)[number];
 export const invitationResponseSchema = z.strictObject({
   id: z.uuid(),
   email: z.string(),
-  role: z.strictObject({ id: z.uuid(), name: z.string() }),
+  role: z.strictObject({ id: z.uuid(), name: z.string(), is_system: z.boolean() }),
   invited_by: z.strictObject({ id: z.uuid(), name: z.string() }).nullable(),
   status: z.enum(['waiting', 'expired']),
   created_at: z.string(),
@@ -24,7 +24,7 @@ export interface InvitationRow {
   email: string;
   expiresAt: Date;
   createdAt: Date;
-  role: { id: string; name: string };
+  role: { id: string; name: string; isSystem: boolean };
   invitedBy: { id: string; name: string } | null;
 }
 
@@ -36,7 +36,7 @@ export function toInvitationResponse(
   return {
     id: row.id,
     email: row.email,
-    role: { id: row.role.id, name: row.role.name },
+    role: { id: row.role.id, name: row.role.name, is_system: row.role.isSystem },
     invited_by: row.invitedBy ? { id: row.invitedBy.id, name: row.invitedBy.name } : null,
     status: row.expiresAt > now ? 'waiting' : 'expired',
     created_at: row.createdAt.toISOString(),
