@@ -115,6 +115,11 @@ export const workflowStepsSchema = z
     steps: z.array(workflowStepInputSchema).min(1).max(100),
     /** The partner step whose pass makes the partner owed; by default the last partner step. */
     payout_step: keySchema.optional(),
+    /**
+     * The version the steps were edited from, null for a workflow that had none. When sent and no longer
+     * the current one, nothing is saved (409 `version_changed`).
+     */
+    based_on_version: z.number().int().min(1).nullable().optional(),
   })
   .superRefine(({ steps, payout_step }, context) => {
     // A step without `done_by` is checked again once it is known (WorkflowsService.setSteps).

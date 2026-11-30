@@ -1,10 +1,12 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { z } from 'zod';
 import { PrismaService } from '../../database/prisma.service';
-import type { Prisma, Workflow, WorkflowVersion } from '../../generated/prisma/client';
+import type { Prisma, StepType, Workflow, WorkflowVersion } from '../../generated/prisma/client';
 import { AuditService } from '../audit/audit.service';
 import type { TenantAuth } from '../identity/auth-context';
 import { conflictOnDuplicate, keySchema } from '../pricing/decimals';
+import { freeKeyFromName } from '../pricing/key-from-name';
+import { stepTypeKeyFor } from '../pricing/step-types.service';
 import type { WorkflowStepRow } from './coverage';
 import { payoutStepId } from './partner-steps';
 import type { DoneBy } from './partner-steps';
@@ -14,14 +16,40 @@ import type {
   ProductWorkflowResponse,
   WorkflowResponse,
   WorkflowStepResponse,
+  WorkflowStepTypeResponse,
   WorkflowSummaryResponse,
+  WorkflowUsage,
   WorkflowVersionResponse,
 } from './workflow-response';
 
-export const createWorkflowSchema = z.object({ key: keySchema, name: z.string().trim().min(1).max(200) });
+const nameSchema = z.string().trim().min(1).max(200);
+
+export const createWorkflowSchema = z.object({
+  /** Left out: made from the name, numbered when taken (`cast_rings`, `cast_rings_2`). */
+  key: keySchema.optional(),
+  name: nameSchema,
+});
+export const renameWorkflowSchema = z.object({ name: nameSchema });
 export const assignWorkflowSchema = z.object({ workflow_id: z.uuid() });
+export const createWorkflowStepTypeSchema = z.object({ name: nameSchema });
 
 type VersionRow = WorkflowVersion & { steps: WorkflowStepRow[] };
+
+/** What `usageOf` needs of a workflow row. */
+const usageInclude = {
+  versions: {
+    select: { number: true, createdAt: true, _count: { select: { steps: true } } },
+    orderBy: { number: 'desc' },
+    take: 1,
+  },
+  categories: { select: { id: true, name: true }, orderBy: { name: 'asc' } },
+  _count: { select: { products: true } },
+} as const satisfies Prisma.WorkflowInclude;
+type UsageRow = Prisma.WorkflowGetPayload<{ include: typeof usageInclude }>;
+
+/** Step types go after the last one in chain order, within what the pricing routes accept. */
+const STEP_POSITION_GAP = 10;
+const MAX_STEP_POSITION = 10_000;
 
 /** Workflows, their immutable versions, and which categories and products use them (D33, D34). */
 @Injectable()
@@ -34,29 +62,46 @@ export class WorkflowsService {
   async create(auth: TenantAuth, input: z.infer<typeof createWorkflowSchema>): Promise<WorkflowSummaryResponse> {
     try {
       return await this.prisma.inTenant(auth.tenantId, async (tx) => {
-        const row = await tx.workflow.create({ data: { key: input.key, name: input.name } });
-        const created = toSummary(row, null);
-        await this.record(tx, auth, { type: 'workflow', id: row.id }, undefined, created);
+        const key =
+          input.key ??
+          (await freeKeyFromName(tx, { tenantId: auth.tenantId, table: 'workflow' }, input.name, 'workflow', async (base) =>
+            (await tx.workflow.findMany({ where: { key: { startsWith: base } }, select: { key: true } })).map((row) => row.key),
+          ));
+        const row = await tx.workflow.create({ data: { key, name: input.name }, include: usageInclude });
+        const created = toSummary(row);
+        await this.record(tx, auth, { type: 'workflow', id: row.id }, undefined, { key: row.key, name: row.name });
         return created;
       });
     } catch (error) {
-      conflictOnDuplicate(error, `A workflow with key ${input.key} already exists`);
+      conflictOnDuplicate(error, input.key ? `A workflow with key ${input.key} already exists` : 'Another workflow took that key meanwhile');
     }
+  }
+
+  /** Only the name changes; the key stays. */
+  async rename(auth: TenantAuth, id: string, input: z.infer<typeof renameWorkflowSchema>): Promise<WorkflowSummaryResponse> {
+    return this.prisma.inTenant(auth.tenantId, async (tx) => {
+      const before = await this.find(tx, id);
+      const row = await tx.workflow.update({ where: { id }, data: { name: input.name }, include: usageInclude });
+      if (before.name !== row.name) {
+        await this.record(tx, auth, { type: 'workflow', id }, { name: before.name }, { name: row.name });
+      }
+      return toSummary(row);
+    });
   }
 
   async list(tenantId: string): Promise<WorkflowSummaryResponse[]> {
     return this.prisma.inTenant(tenantId, async (tx) => {
-      const rows = await tx.workflow.findMany({
-        orderBy: { key: 'asc' },
-        include: { versions: { select: { number: true }, orderBy: { number: 'desc' }, take: 1 } },
-      });
-      return rows.map((row) => toSummary(row, row.versions[0]?.number ?? null));
+      const rows = await tx.workflow.findMany({ orderBy: { key: 'asc' }, include: usageInclude });
+      return rows.map(toSummary);
     });
   }
 
   async get(tenantId: string, id: string): Promise<WorkflowResponse> {
     return this.prisma.inTenant(tenantId, async (tx) => {
-      const workflow = await this.find(tx, id);
+      const workflow = await tx.workflow.findUnique({ where: { id }, include: usageInclude });
+      if (!workflow) {
+        throw new NotFoundException('Workflow not found');
+      }
       const latest = await tx.workflowVersion.findFirst({
         where: { workflowId: id },
         orderBy: { number: 'desc' },
@@ -67,7 +112,46 @@ export class WorkflowsService {
         key: workflow.key,
         name: workflow.name,
         current_version: latest ? await this.toVersion(tx, latest) : null,
+        ...usageOf(workflow),
       };
+    });
+  }
+
+  /** Every step type by name, for picking a workflow step's type; no position, summary group or prices. */
+  async stepTypes(tenantId: string): Promise<WorkflowStepTypeResponse[]> {
+    return this.prisma.inTenant(tenantId, async (tx) => {
+      const rows = await tx.stepType.findMany({ orderBy: [{ name: 'asc' }, { key: 'asc' }] });
+      return rows.map(toWorkflowStepType);
+    });
+  }
+
+  /**
+   * A step type made from inside a workflow: its key from the name, after the last step type in chain
+   * order, and not priced, so Pricing gives it a summary group and a price later. A name a step type
+   * already has, in any case, is a 409 `name_taken` naming that step type.
+   */
+  async createStepType(auth: TenantAuth, input: z.infer<typeof createWorkflowStepTypeSchema>): Promise<WorkflowStepTypeResponse> {
+    return this.prisma.inTenant(auth.tenantId, async (tx) => {
+      // Takes the step type key lock first, so two creates of the same name can't both pass the name check.
+      const key = await stepTypeKeyFor(tx, auth.tenantId, input.name);
+      const same = await tx.stepType.findFirst({ where: { name: { equals: input.name, mode: 'insensitive' } }, orderBy: { id: 'asc' } });
+      if (same) {
+        throw new ConflictException({
+          code: 'name_taken',
+          message: 'A step with this name already exists',
+          step_type: toWorkflowStepType(same),
+        });
+      }
+      const last = await tx.stepType.aggregate({ _max: { position: true } });
+      const position = Math.min((last._max.position ?? 0) + STEP_POSITION_GAP, MAX_STEP_POSITION);
+      const row = await tx.stepType.create({ data: { key, name: input.name, position, summaryGroup: null } });
+      await this.audit.record(tx, {
+        actor: { type: 'user', id: auth.userId },
+        action: 'pricing.changed',
+        subject: { type: 'step_type', id: row.id },
+        after: { id: row.id, key: row.key, name: row.name, position: row.position, summary_group: null, priced: false },
+      });
+      return toWorkflowStepType(row);
     });
   }
 
@@ -89,6 +173,18 @@ export class WorkflowsService {
       const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM workflow WHERE id = ${id}::uuid FOR UPDATE`;
       if (locked.length === 0) {
         throw new NotFoundException('Workflow not found');
+      }
+      if (input.based_on_version !== undefined) {
+        // Read under the lock: a save that got here first has already added its version.
+        const current = await tx.workflowVersion.findFirst({ where: { workflowId: id }, orderBy: { number: 'desc' }, select: { number: true } });
+        const currentNumber = current?.number ?? null;
+        if (currentNumber !== input.based_on_version) {
+          throw new ConflictException({
+            code: 'version_changed',
+            message: 'Someone else saved this workflow meanwhile',
+            current_version: currentNumber,
+          });
+        }
       }
       await this.checkReferences(tx, input);
       const stepTypes = await tx.stepType.findMany({
@@ -300,8 +396,22 @@ export class WorkflowsService {
 
 const versionInclude = { steps: { include: { stepType: true }, orderBy: { position: 'asc' } } } as const;
 
-function toSummary(row: Workflow, version: number | null): WorkflowSummaryResponse {
-  return { id: row.id, key: row.key, name: row.name, version };
+function toSummary(row: UsageRow): WorkflowSummaryResponse {
+  return { id: row.id, key: row.key, name: row.name, version: row.versions[0]?.number ?? null, ...usageOf(row) };
+}
+
+function usageOf(row: UsageRow): WorkflowUsage {
+  const current = row.versions[0];
+  return {
+    steps_count: current?._count.steps ?? 0,
+    changed_at: current?.createdAt.toISOString() ?? null,
+    categories: row.categories.map((category) => ({ id: category.id, name: category.name })),
+    own_products_count: row._count.products,
+  };
+}
+
+function toWorkflowStepType(row: StepType): WorkflowStepTypeResponse {
+  return { id: row.id, key: row.key, name: row.name, priced: row.summaryGroup !== null };
 }
 
 function toStep(
