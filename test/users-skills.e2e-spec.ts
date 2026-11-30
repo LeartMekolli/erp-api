@@ -91,7 +91,8 @@ describe('skills (Workflow 2, Task 1)', () => {
 
     const casting = await createSkill(tenant.ownerToken, 'Casting');
     expect(casting).toMatchObject({ name: 'Casting', archived: false });
-    await call('post', '/skills', tenant.ownerToken, { name: 'casting' }).expect(409);
+    const taken = await call('post', '/skills', tenant.ownerToken, { name: 'casting' }).expect(409);
+    expect((taken.body as { code?: string }).code).toBe('name_taken');
     await call('post', '/skills', tenant.ownerToken, { name: '  ' }).expect(400);
 
     const renamed = await call('patch', `/skills/${casting.id}`, tenant.ownerToken, { name: 'Lost-wax casting' }).expect(
@@ -101,11 +102,17 @@ describe('skills (Workflow 2, Task 1)', () => {
     expect(renamed.body).toMatchObject({ id: casting.id, name: 'Lost-wax casting', archived: false });
 
     const polishing = await createSkill(tenant.ownerToken, 'Polishing');
-    await call('patch', `/skills/${polishing.id}`, tenant.ownerToken, { name: 'lost-wax CASTING' }).expect(409);
+    const renamedTaken = await call('patch', `/skills/${polishing.id}`, tenant.ownerToken, {
+      name: 'lost-wax CASTING',
+    }).expect(409);
+    expect((renamedTaken.body as { code?: string }).code).toBe('name_taken');
     await call('patch', `/skills/${newId()}`, tenant.ownerToken, { archived: true }).expect(404);
 
+    await hold(tenant.id, tenant.ownerId, member.id, polishing.id, null);
     const archived = await call('patch', `/skills/${polishing.id}`, tenant.ownerToken, { archived: true }).expect(200);
-    expect(archived.body).toMatchObject({ id: polishing.id, archived: true });
+    // Archiving keeps who holds it: the counts are who gets it back on restore.
+    expect(archived.body).toMatchObject({ id: polishing.id, archived: true, holders_count: 1 });
+    await expect(skillOf(memberToken, polishing.id)).resolves.toMatchObject({ archived: true, holders_count: 1 });
 
     const active = await call('get', '/skills', memberToken).expect(200);
     expectDocumented(skillListResponseSchema, active.body);

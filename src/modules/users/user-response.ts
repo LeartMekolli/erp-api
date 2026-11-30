@@ -36,6 +36,12 @@ export const staffUserResponseSchema = userResponseSchema.extend({
 });
 export type StaffUserResponse = z.infer<typeof staffUserResponseSchema>;
 
+/** What `PUT /users/:id/roles` answers: the role ids the person now holds. */
+export const userRolesResponseSchema = z.strictObject({
+  role_ids: z.array(z.uuid()),
+});
+export type UserRolesResponse = z.infer<typeof userRolesResponseSchema>;
+
 export const staffUserListResponseSchema = z.strictObject({
   data: z.array(staffUserResponseSchema),
   next_cursor: z.string().nullable(),

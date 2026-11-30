@@ -103,15 +103,15 @@ describe('current identity and settings', () => {
       const memberMe = (await get('/me', memberToken).expect(200)).body as { is_owner: boolean };
       expect(memberMe.is_owner).toBe(false);
 
-      // A custom role called "Owner" is an ordinary role.
+      // A custom role named like the owner role is an ordinary role. ("Owner" itself is taken: names ignore case.)
       const lookalike = await createTestUser(prisma, tenant.id, { roles: [] });
       await prisma.inTenant(tenant.id, async (tx) => {
-        const role = await tx.role.create({ data: { name: 'Owner', isSystem: false } });
+        const role = await tx.role.create({ data: { name: 'Owners', isSystem: false } });
         await tx.userRole.create({ data: { userId: lookalike.id, roleId: role.id } });
       });
       const response = await get('/me', (await tokens.issueForUser(tenant.id, lookalike.id)).accessToken).expect(200);
       expectDocumented(meResponseSchema, response.body);
-      expect(response.body).toMatchObject({ is_owner: false, roles: [{ name: 'Owner', is_system: false }] });
+      expect(response.body).toMatchObject({ is_owner: false, roles: [{ name: 'Owners', is_system: false }] });
     });
 
     it('says what kind of user is signed in, whatever memberships they have', async () => {

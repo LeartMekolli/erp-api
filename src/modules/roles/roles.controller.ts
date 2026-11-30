@@ -48,7 +48,7 @@ export class RolesController {
   @ApiDoc({
     summary: 'Create a custom role with a set of tenant permissions.',
     description:
-      'Answers the new role. Names are unique per tenant (409 `name_taken`); permissions must not repeat. ' +
+      'Answers the new role. Names are unique per tenant regardless of case (409 `name_taken`); permissions must not repeat. ' +
       'Unless the caller is an owner, every permission must be one they hold (403 `exceeds_own_permissions`).',
     body: createRoleSchema,
     response: roleResponseSchema,
@@ -86,7 +86,7 @@ export class RolesController {
   @ApiDoc({
     summary: 'Rename a custom role.',
     description:
-      'Answers the renamed role. A name another role has is a 409 `name_taken`; system roles cannot be renamed ' +
+      'Answers the renamed role. A name another role has, in any case, is a 409 `name_taken`; system roles cannot be renamed ' +
       "(409 `system_role`). Renaming to the role's own name changes nothing.",
     body: renameRoleSchema,
     response: roleResponseSchema,
