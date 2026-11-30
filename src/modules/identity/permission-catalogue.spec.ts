@@ -24,6 +24,10 @@ describe('permission catalogue', () => {
     expect(PERMISSION_CATALOGUE['user.invite'].requires).toEqual(['user.read', 'role.read']);
   });
 
+  it('requires the catalog to see pricing, since step prices name materials and units', () => {
+    expect(PERMISSION_CATALOGUE['pricing.read'].requires).toEqual(['catalog.read']);
+  });
+
   it('marks exactly the sensitive permissions', () => {
     const sensitive = entries.filter(([, info]) => info.sensitive).map(([key]) => key);
     expect(sensitive.sort()).toEqual(

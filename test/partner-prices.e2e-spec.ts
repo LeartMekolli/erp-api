@@ -215,9 +215,10 @@ describe('partners: price lists and what a job costs with a partner', () => {
 
     // Nobody prices final QC.
     await tenant.castcoOwner.put(`${portal}/step-types/${tenant.cast.workflow.notPriced.finalQc}/prices`, setup).expect(400);
-    // A material that isn't there, a step type that isn't, or another workspace's.
+    // A material that isn't there (on a block, a 400 on that field), a step type that isn't, or another workspace's.
     const unknownMaterial = { failure_percent: '0', blocks: [{ kind: 'material', source: { material_id: newId() }, basis: 'weight', loss_percent: '0' }] };
-    await tenant.castcoOwner.put(`${portal}/step-types/${casting}/prices`, unknownMaterial).expect(404);
+    const refused = await tenant.castcoOwner.put(`${portal}/step-types/${casting}/prices`, unknownMaterial).expect(400);
+    expect(refused.body).toMatchObject({ code: 'step_price_invalid', errors: [{ path: 'blocks.0.source.material_id', code: 'material_not_found' }] });
     await tenant.castcoOwner.put(`${portal}/step-types/${casting}/prices`, { ...setup, material_id: other.cast.silver }).expect(404);
     await tenant.castcoOwner.put(`${portal}/step-types/${newId()}/prices`, setup).expect(404);
     await tenant.castcoOwner.put(`${portal}/step-types/${other.cast.steps.casting}/prices`, setup).expect(404);

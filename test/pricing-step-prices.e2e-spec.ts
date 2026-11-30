@@ -6,7 +6,7 @@ import { configureApp } from '../src/bootstrap';
 import { newId } from '../src/common/ids/uuid';
 import { PrismaService } from '../src/database/prisma.service';
 import { AccessTokenService } from '../src/modules/identity/access-token.service';
-import { stepPriceResponseSchema } from '../src/modules/pricing/pricing-response';
+import { stepPriceRefusedResponseSchema, stepPriceResponseSchema } from '../src/modules/pricing/pricing-response';
 import { expectDocumented } from './documented';
 import { createTestTenant, createTestUser, deleteTestTenants } from './factories';
 
@@ -15,6 +15,11 @@ interface StepPrice {
   material_id: string | null;
   failure_percent: string;
   blocks: { kind: string }[];
+}
+
+interface Refusal {
+  code: string;
+  errors: { path: string; code: string; message: string }[];
 }
 
 describe('pricing: step prices from building blocks', () => {
@@ -173,6 +178,50 @@ describe('pricing: step prices from building blocks', () => {
     }
   });
 
+  it('names each refused field with a code, and no keys in the messages', async () => {
+    const tenant = await freshTenant();
+    const { casting, resin, brass } = await setup(tenant);
+
+    const refused = await tenant.owner
+      .put(`/pricing/step-types/${casting}/prices`, {
+        failure_percent: '0',
+        blocks: [
+          { kind: 'fixed', amount: '1' },
+          { kind: 'per_measure', measure: 'surface_area', unit: 'furlong2', rate: '1' },
+          { kind: 'per_measure', measure: 'surface_area', unit: 'g', rate: '1' },
+          { kind: 'per_measure', measure: 'resolution', unit: 'piece', rate: '1' },
+          { kind: 'material', source: { material_id: resin }, basis: 'weight', loss_percent: '0' },
+          { kind: 'material', source: { material_id: newId() }, basis: 'weight', loss_percent: '0' },
+          { kind: 'labour', base_minutes: '5', per: { measure: 'surface_area', unit: 'g', minutes: '1' }, hourly_rate: '30' },
+          { kind: 'batch', size: 8, cost_per_batch: '40', material: { source: { material_id: brass }, amount: '2', unit: 'cm3' } },
+        ],
+      })
+      .expect(400);
+    expectDocumented(stepPriceRefusedResponseSchema, refused.body);
+    const body = refused.body as Refusal;
+    expect(body.code).toBe('step_price_invalid');
+    expect(body.errors.map((error) => [error.path, error.code])).toEqual([
+      ['blocks.1.unit', 'unit_unknown'],
+      ['blocks.2.unit', 'unit_wrong_dimension'],
+      ['blocks.3.measure', 'measure_not_priced'],
+      ['blocks.4.basis', 'unit_mismatch'],
+      ['blocks.5.source.material_id', 'material_not_found'],
+      ['blocks.6.per.unit', 'unit_wrong_dimension'],
+      ['blocks.7.material.source.material_id', 'density_missing'],
+    ]);
+    // People read these: no unit or material keys.
+    for (const error of body.errors) expect(error.message).not.toMatch(/furlong2|standard_resin|brass|surface_area|\bg\b/);
+    expect(await prisma.inTenant(tenant.id, (tx) => tx.stepPrice.count())).toBe(0);
+
+    const finalQc = (await tenant.owner.post('/pricing/step-types', { key: 'final_qc', name: 'Final QC', position: 90, summary_group: null }).expect(201))
+      .body as { id: string };
+    const notPriced = await tenant.owner
+      .put(`/pricing/step-types/${finalQc.id}/prices`, { failure_percent: '0', blocks: [{ kind: 'fixed', amount: '1' }] })
+      .expect(400);
+    expectDocumented(stepPriceRefusedResponseSchema, notPriced.body);
+    expect(notPriced.body).toMatchObject({ code: 'step_not_priced' });
+  });
+
   it('keeps step prices to staff who may see them, and to the workspace', async () => {
     const a = await freshTenant();
     const b = await freshTenant();
@@ -187,12 +236,16 @@ describe('pricing: step prices from building blocks', () => {
     await a.owner.put(`/pricing/step-types/${newId()}/prices`, fixed).expect(404);
     await a.owner.get(`/pricing/step-types/${idsB.casting}/prices`).expect(404);
     await a.owner.put(`/pricing/step-types/${idsA.casting}/prices`, { ...fixed, material_id: idsB.silver }).expect(404);
-    await a.owner
+    // A material named on a block is a field of the price: another workspace's is a 400 on that field.
+    const foreign = await a.owner
       .put(`/pricing/step-types/${idsA.casting}/prices`, {
         failure_percent: '0',
         blocks: [{ kind: 'material', source: { material_id: idsB.resin }, basis: 'volume', loss_percent: '0' }],
       })
-      .expect(404);
+      .expect(400);
+    expect((foreign.body as Refusal).errors).toEqual([
+      { path: 'blocks.0.source.material_id', code: 'material_not_found', message: expect.any(String) as string },
+    ]);
 
     const own = (await b.owner.put(`/pricing/step-types/${idsB.casting}/prices`, fixed).expect(200)).body as StepPrice;
     await a.owner.delete(`/pricing/step-prices/${own.id}`).expect(404);

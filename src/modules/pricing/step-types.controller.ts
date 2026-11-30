@@ -5,8 +5,8 @@ import { ApiDoc } from '../../docs/api-doc';
 import { CurrentTenant, CurrentUser } from '../identity/auth-context';
 import type { TenantAuth } from '../identity/auth-context';
 import { RequirePermission } from '../identity/route-markers';
-import { pricingProfileResponseSchema, stepTypeResponseSchema } from './pricing-response';
-import type { PricingProfileResponse, StepTypeResponse } from './pricing-response';
+import { pricingProfileResponseSchema, stepTypeListItemSchema, stepTypeResponseSchema } from './pricing-response';
+import type { PricingProfileResponse, StepTypeListItem, StepTypeResponse } from './pricing-response';
 import {
   PricingProfileService,
   StepTypesService,
@@ -31,10 +31,11 @@ export class StepTypesController {
       '`position` orders the steps of a chain; `summary_group` places the step in the customer summary. ' +
       '`summary_group: null` makes a step nobody prices, such as final QC: it is never in a chain or priced, ' +
       'and runs in every workflow that has it. ' +
-      'A key already in use is a 409.',
+      'Without `key`, one is made from the name, numbered when taken (`casting`, then `casting_2`). ' +
+      'A `key` sent that is already in use is a 409.',
     body: createStepTypeSchema,
     response: stepTypeResponseSchema,
-    errors: [400],
+    errors: [400, 409],
   })
   @RequirePermission('pricing.write')
   @Post('step-types')
@@ -46,12 +47,15 @@ export class StepTypesController {
   }
 
   @ApiDoc({
-    summary: 'Every step type, in chain order.',
-    response: z.strictObject({ data: z.array(stepTypeResponseSchema) }),
+    summary: 'Every step type, in chain order, with whether it has a default price and how many materials have their own.',
+    description:
+      'A priced step with `has_default_price: false` refuses every quote through it, with `step_price_missing`, ' +
+      'for a material without its own price.',
+    response: z.strictObject({ data: z.array(stepTypeListItemSchema) }),
   })
   @RequirePermission('pricing.read')
   @Get('step-types')
-  async list(@CurrentTenant() tenantId: string): Promise<{ data: StepTypeResponse[] }> {
+  async list(@CurrentTenant() tenantId: string): Promise<{ data: StepTypeListItem[] }> {
     return { data: await this.stepTypes.list(tenantId) };
   }
 
@@ -74,7 +78,7 @@ export class StepTypesController {
 
   @ApiDoc({
     summary: "The workspace's margin, overhead per piece and how long quotes hold.",
-    description: 'Before it is first set: margin 0, overhead 0, 7 days.',
+    description: 'Before it is first set: margin 0, overhead 0, 4 hours.',
     response: pricingProfileResponseSchema,
   })
   @RequirePermission('pricing.read')

@@ -62,12 +62,26 @@ export const workflowVersionResponseSchema = z.strictObject({
 });
 export type WorkflowVersionResponse = z.infer<typeof workflowVersionResponseSchema>;
 
+/** How big a workflow is and what uses it, on the list and on one workflow. */
+const workflowUsageShape = {
+  /** Steps of the current version; 0 until steps are first set. */
+  steps_count: z.number().int(),
+  /** When the current version was made; null until steps are first set. */
+  changed_at: z.iso.datetime().nullable(),
+  /** Categories whose products go through it, unless a product has its own; by name. */
+  categories: z.array(z.strictObject({ id: z.uuid(), name: z.string() })),
+  /** Products that have it as their own workflow, in place of their category's. */
+  own_products_count: z.number().int(),
+};
+export type WorkflowUsage = z.infer<z.ZodObject<typeof workflowUsageShape>>;
+
 export const workflowSummaryResponseSchema = z.strictObject({
   id: z.uuid(),
   key: z.string(),
   name: z.string(),
   /** The current version's number; null until steps are first set. */
   version: z.number().int().nullable(),
+  ...workflowUsageShape,
 });
 export type WorkflowSummaryResponse = z.infer<typeof workflowSummaryResponseSchema>;
 
@@ -77,8 +91,42 @@ export const workflowResponseSchema = z.strictObject({
   name: z.string(),
   /** The latest version, which new work orders start on; null until steps are first set. */
   current_version: workflowVersionResponseSchema.nullable(),
+  ...workflowUsageShape,
 });
 export type WorkflowResponse = z.infer<typeof workflowResponseSchema>;
+
+/** Saving steps edited from a version that is no longer the current one: nothing is saved. */
+export const versionChangedResponseSchema = z.strictObject({
+  type: z.string(),
+  title: z.string(),
+  status: z.literal(409),
+  detail: z.string(),
+  code: z.literal('version_changed'),
+  /** The version someone else saved meanwhile; null if the workflow has none. */
+  current_version: z.number().int().nullable(),
+});
+export type VersionChangedResponse = z.infer<typeof versionChangedResponseSchema>;
+
+/** A step type as workflow editors see it: no position, summary group or prices. */
+export const workflowStepTypeResponseSchema = z.strictObject({
+  id: z.uuid(),
+  key: z.string(),
+  name: z.string(),
+  /** False until Pricing gives it a summary group; a step nobody prices runs in every workflow that has it. */
+  priced: z.boolean(),
+});
+export type WorkflowStepTypeResponse = z.infer<typeof workflowStepTypeResponseSchema>;
+
+/** A new step type's name is already a step type's, in any case: `step_type` is that one, to use instead. */
+export const stepTypeNameTakenResponseSchema = z.strictObject({
+  type: z.string(),
+  title: z.string(),
+  status: z.literal(409),
+  detail: z.string(),
+  code: z.literal('name_taken'),
+  step_type: workflowStepTypeResponseSchema,
+});
+export type StepTypeNameTakenResponse = z.infer<typeof stepTypeNameTakenResponseSchema>;
 
 export const categoryWorkflowResponseSchema = z.strictObject({
   category_id: z.uuid(),

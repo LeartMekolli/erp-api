@@ -8,7 +8,10 @@ import { PrismaService } from '../src/database/prisma.service';
 import { AccessTokenService } from '../src/modules/identity/access-token.service';
 import {
   productWorkflowResponseSchema,
+  stepTypeNameTakenResponseSchema,
+  versionChangedResponseSchema,
   workflowResponseSchema,
+  workflowStepTypeResponseSchema,
   workflowSummaryResponseSchema,
   workflowVersionResponseSchema,
 } from '../src/modules/workflow/workflow-response';
@@ -180,7 +183,170 @@ describe('workflow: workflows, versions and assignment', () => {
     const listed = await tenant.member.get('/workflow/workflows').expect(200);
     const data = (listed.body as { data: unknown[] }).data;
     data.forEach((row) => expectDocumented(workflowSummaryResponseSchema, row));
-    expect(data).toEqual([expect.objectContaining({ key: 'cast_rings', version: 1 })]);
+    expect(data).toEqual([
+      expect.objectContaining({
+        key: 'cast_rings',
+        version: 1,
+        steps_count: 7,
+        changed_at: (version.body as { created_at: string }).created_at,
+        categories: [],
+        own_products_count: 0,
+      }),
+    ]);
+  });
+
+  it('says how big each workflow is and what uses it, on the list and on one workflow', async () => {
+    const tenant = await freshTenant();
+    const ids = await setup(tenant);
+    const special = id(await tenant.owner.post('/workflow/workflows', { key: 'special', name: 'Special rings' }).expect(201));
+    const earrings = id(await tenant.owner.post('/catalog/categories', { key: 'earrings', name: 'Earrings' }).expect(201));
+    await tenant.owner.put(`/workflow/categories/${ids.categoryId}/workflow`, { workflow_id: ids.workflowId }).expect(200);
+    await tenant.owner.put(`/workflow/categories/${earrings}/workflow`, { workflow_id: ids.workflowId }).expect(200);
+    await tenant.owner.put(`/workflow/products/${ids.productId}/workflow`, { workflow_id: special }).expect(200);
+    await tenant.owner.put(`/workflow/workflows/${ids.workflowId}/steps`, castSteps(ids)).expect(200);
+    const second = await tenant.owner
+      .put(`/workflow/workflows/${ids.workflowId}/steps`, { steps: castSteps(ids).steps.slice(0, 5) })
+      .expect(200);
+
+    const data = ((await tenant.owner.get('/workflow/workflows').expect(200)).body as { data: unknown[] }).data;
+    expect(data).toEqual([
+      expect.objectContaining({
+        key: 'cast_rings',
+        version: 2,
+        steps_count: 5,
+        changed_at: (second.body as { created_at: string }).created_at,
+        // By name.
+        categories: [
+          { id: ids.categoryId, name: 'Cast metal parts' },
+          { id: earrings, name: 'Earrings' },
+        ],
+        own_products_count: 0,
+      }),
+      expect.objectContaining({ key: 'special', version: null, steps_count: 0, changed_at: null, categories: [], own_products_count: 1 }),
+    ]);
+
+    const one = await tenant.owner.get(`/workflow/workflows/${ids.workflowId}`).expect(200);
+    expectDocumented(workflowResponseSchema, one.body);
+    expect(one.body).toMatchObject({ steps_count: 5, categories: [{ name: 'Cast metal parts' }, { name: 'Earrings' }], own_products_count: 0 });
+  });
+
+  it('renames a workflow, keeping its key, and audits it', async () => {
+    const tenant = await freshTenant();
+    const ids = await setup(tenant);
+
+    const renamed = await tenant.owner.patch(`/workflow/workflows/${ids.workflowId}`, { name: '  Cast rings and bands ' }).expect(200);
+    expectDocumented(workflowSummaryResponseSchema, renamed.body);
+    expect(renamed.body).toMatchObject({ id: ids.workflowId, key: 'cast_rings', name: 'Cast rings and bands' });
+    expect((await tenant.owner.get(`/workflow/workflows/${ids.workflowId}`).expect(200)).body).toMatchObject({ name: 'Cast rings and bands' });
+
+    const entries = await prisma.inTenant(tenant.id, (tx) =>
+      tx.auditEntry.findMany({ where: { action: 'workflow.changed', subjectId: ids.workflowId }, orderBy: { id: 'asc' } }),
+    );
+    expect(entries.at(-1)).toMatchObject({ before: { name: 'Cast rings' }, after: { name: 'Cast rings and bands' } });
+
+    await tenant.owner.patch(`/workflow/workflows/${ids.workflowId}`, { name: ' ' }).expect(400);
+    await tenant.owner.patch(`/workflow/workflows/${newId()}`, { name: 'Nothing' }).expect(404);
+    await tenant.member.patch(`/workflow/workflows/${ids.workflowId}`, { name: 'Not mine' }).expect(403);
+  });
+
+  it('makes a free key from the name when none is sent', async () => {
+    const tenant = await freshTenant();
+    const create = async (name: string) =>
+      ((await tenant.owner.post('/workflow/workflows', { name }).expect(201)).body as { id: string; key: string });
+
+    const first = await create('Cast metal parts');
+    expectDocumented(workflowSummaryResponseSchema, first);
+    expect(first.key).toBe('cast_metal_parts');
+    expect((await create('Cast metal parts')).key).toBe('cast_metal_parts_2');
+    expect((await create('3D printed parts')).key).toBe('workflow_3d_printed_parts');
+    const together = await Promise.all(['Assemblies', 'Assemblies'].map(create));
+    expect(together.map((workflow) => workflow.key).sort()).toEqual(['assemblies', 'assemblies_2']);
+
+    await tenant.owner.post('/workflow/workflows', { key: 'assemblies', name: 'Taken' }).expect(409);
+  });
+
+  it('saves nothing when the steps were edited from a version that is no longer current', async () => {
+    const tenant = await freshTenant();
+    const ids = await setup(tenant);
+    const path = `/workflow/workflows/${ids.workflowId}/steps`;
+
+    // Two people open the workflow before it has any steps; the first save wins.
+    await tenant.owner.put(path, { ...castSteps(ids), based_on_version: null }).expect(200);
+    const late = await tenant.owner.put(path, { ...castSteps(ids), based_on_version: null }).expect(409);
+    expectDocumented(versionChangedResponseSchema, late.body);
+    expect(late.body).toMatchObject({ code: 'version_changed', current_version: 1 });
+
+    await tenant.owner.put(path, { ...castSteps(ids), based_on_version: 1 }).expect(200);
+    const stale = await tenant.owner.put(path, { ...castSteps(ids), based_on_version: 1 }).expect(409);
+    expect(stale.body).toMatchObject({ code: 'version_changed', current_version: 2 });
+    expect((await tenant.owner.get(`/workflow/workflows/${ids.workflowId}`).expect(200)).body).toMatchObject({ current_version: { number: 2 } });
+
+    // Two saves from the same version at once: exactly one is saved.
+    const both = await Promise.all([1, 2].map(() => tenant.owner.put(path, { ...castSteps(ids), based_on_version: 2 })));
+    expect(both.map((response) => response.status).sort((a, b) => a - b)).toEqual([200, 409]);
+
+    // Left out, the save goes through as before.
+    expect((await tenant.owner.put(path, castSteps(ids)).expect(200)).body).toMatchObject({ number: 4 });
+    await tenant.owner.put(path, { ...castSteps(ids), based_on_version: 0 }).expect(400);
+  });
+
+  it('lets someone who edits workflows list and add step types without pricing', async () => {
+    const tenant = await freshTenant();
+    const ids = await setup(tenant);
+    // Edit workflows, but neither view nor edit pricing.
+    const role = id(
+      await tenant.owner.post('/roles', { name: 'Workflow editor', permissions: ['workflow.read', 'workflow.write'] }).expect(201),
+    );
+    const editorUser = await createTestUser(prisma, tenant.id, { roles: [] });
+    await tenant.owner.put(`/users/${editorUser.id}/roles`, { role_ids: [role] }).expect(200);
+    const token = (await tokens.issueForUser(tenant.id, editorUser.id)).accessToken;
+    const editor = {
+      get: (path: string) => http().get(path).set('Authorization', `Bearer ${token}`),
+      post: (path: string, body: object) => http().post(path).set('Authorization', `Bearer ${token}`).send(body),
+    };
+    await editor.get('/pricing/step-types').expect(403);
+
+    const listed = await editor.get('/workflow/step-types').expect(200);
+    const data = (listed.body as { data: { id: string; name: string; priced: boolean }[] }).data;
+    data.forEach((row) => expectDocumented(workflowStepTypeResponseSchema, row));
+    // By name, with no pricing.
+    expect(data.map((row) => [row.name, row.priced])).toEqual([
+      ['casting', true],
+      ['casting_tree', true],
+      ['final_qc', false],
+      ['packing', false],
+      ['plating', true],
+      ['polishing', true],
+      ['print_pattern', true],
+    ]);
+
+    const created = await editor.post('/workflow/step-types', { name: 'Engraving' }).expect(201);
+    expectDocumented(workflowStepTypeResponseSchema, created.body);
+    expect(created.body).toMatchObject({ key: 'engraving', name: 'Engraving', priced: false });
+    const engraving = (created.body as { id: string }).id;
+    const priced = (await tenant.owner.get('/pricing/step-types').expect(200)).body as { data: { id: string; position: number; summary_group: string | null }[] };
+    // After the last step type (packing, at 95), not priced.
+    expect(priced.data.find((row) => row.id === engraving)).toMatchObject({ position: 105, summary_group: null });
+
+    // The same name in any case names the step type to use instead.
+    const taken = await editor.post('/workflow/step-types', { name: 'POLISHING' }).expect(409);
+    expectDocumented(stepTypeNameTakenResponseSchema, taken.body);
+    expect(taken.body).toMatchObject({ code: 'name_taken', step_type: { id: ids.types.polishing, name: 'polishing' } });
+    const twice = await Promise.all(['Gilding', 'gilding'].map((name) => editor.post('/workflow/step-types', { name })));
+    expect(twice.map((response) => response.status).sort((a, b) => a - b)).toEqual([201, 409]);
+
+    // The new step can be used in the workflow at once.
+    const steps = [...castSteps(ids).steps, { key: 'engraving', name: 'Engraving', step_type_id: engraving }];
+    await editor.post('/workflow/step-types', { name: '' }).expect(400);
+    await http()
+      .put(`/workflow/workflows/${ids.workflowId}/steps`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ steps })
+      .expect(200);
+
+    await tenant.member.get('/workflow/step-types').expect(200);
+    await tenant.member.post('/workflow/step-types', { name: 'Not mine' }).expect(403);
+    await tenant.customer.get('/workflow/step-types').expect(403);
   });
 
   it('keeps earlier versions unchanged when the steps are edited', async () => {

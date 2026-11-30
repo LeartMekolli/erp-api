@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Put } from '@nestjs/common';
 import { z } from 'zod';
 import { ZodValidationPipe } from '../../common/validation/zod-validation.pipe';
 import { ApiDoc } from '../../docs/api-doc';
@@ -10,7 +10,10 @@ import type { WorkflowStepsInput } from './workflow-config';
 import {
   categoryWorkflowResponseSchema,
   productWorkflowResponseSchema,
+  stepTypeNameTakenResponseSchema,
+  versionChangedResponseSchema,
   workflowResponseSchema,
+  workflowStepTypeResponseSchema,
   workflowSummaryResponseSchema,
   workflowVersionResponseSchema,
 } from './workflow-response';
@@ -18,10 +21,17 @@ import type {
   CategoryWorkflowResponse,
   ProductWorkflowResponse,
   WorkflowResponse,
+  WorkflowStepTypeResponse,
   WorkflowSummaryResponse,
   WorkflowVersionResponse,
 } from './workflow-response';
-import { WorkflowsService, assignWorkflowSchema, createWorkflowSchema } from './workflows.service';
+import {
+  WorkflowsService,
+  assignWorkflowSchema,
+  createWorkflowSchema,
+  createWorkflowStepTypeSchema,
+  renameWorkflowSchema,
+} from './workflows.service';
 
 const idSchema = z.uuid();
 const versionNumberSchema = z.coerce.number().int().min(1);
@@ -33,10 +43,12 @@ export class WorkflowsController {
 
   @ApiDoc({
     summary: 'Create a workflow; it has no steps until they are first set.',
-    description: 'A key already in use is a 409.',
+    description:
+      'Without `key`, one is made from the name, numbered when taken (`cast_rings`, then `cast_rings_2`). ' +
+      'A `key` sent that is already in use is a 409.',
     body: createWorkflowSchema,
     response: workflowSummaryResponseSchema,
-    errors: [400],
+    errors: [400, 409],
   })
   @RequirePermission('workflow.write')
   @Post('workflows')
@@ -48,7 +60,10 @@ export class WorkflowsController {
   }
 
   @ApiDoc({
-    summary: 'Every workflow with its current version number, by key.',
+    summary: 'Every workflow with its current version, its size and what uses it, by key.',
+    description:
+      "`steps_count` and `changed_at` are the current version's; `categories` are the categories set to the " +
+      'workflow and `own_products_count` the products that have it as their own.',
     response: z.strictObject({ data: z.array(workflowSummaryResponseSchema) }),
   })
   @RequirePermission('workflow.read')
@@ -58,7 +73,53 @@ export class WorkflowsController {
   }
 
   @ApiDoc({
-    summary: 'A workflow and the steps of its current version.',
+    summary: "Rename a workflow; its key doesn't change.",
+    body: renameWorkflowSchema,
+    response: workflowSummaryResponseSchema,
+    errors: [400, 404],
+  })
+  @RequirePermission('workflow.write')
+  @Patch('workflows/:id')
+  rename(
+    @CurrentUser() auth: TenantAuth,
+    @Param('id', new ZodValidationPipe(idSchema)) id: string,
+    @Body(new ZodValidationPipe(renameWorkflowSchema)) body: z.infer<typeof renameWorkflowSchema>,
+  ): Promise<WorkflowSummaryResponse> {
+    return this.workflows.rename(auth, id, body);
+  }
+
+  @ApiDoc({
+    summary: 'Every step type a workflow step can be, by name, without pricing.',
+    description: 'For people who edit workflows; the pricing setup of each step type is under `/pricing/step-types`.',
+    response: z.strictObject({ data: z.array(workflowStepTypeResponseSchema) }),
+  })
+  @RequirePermission('workflow.read')
+  @Get('step-types')
+  async stepTypes(@CurrentTenant() tenantId: string): Promise<{ data: WorkflowStepTypeResponse[] }> {
+    return { data: await this.workflows.stepTypes(tenantId) };
+  }
+
+  @ApiDoc({
+    summary: 'Create a step type from inside a workflow, by name only.',
+    description:
+      'The key is made from the name, the step type goes after the last one in chain order, and it starts not ' +
+      'priced: Pricing gives it a summary group and a price later. A name a step type already has, in any case, ' +
+      'is a 409 `name_taken` with that `step_type`, to use instead.',
+    body: createWorkflowStepTypeSchema,
+    response: workflowStepTypeResponseSchema,
+    errors: [400, { status: 409, schema: stepTypeNameTakenResponseSchema }],
+  })
+  @RequirePermission('workflow.write')
+  @Post('step-types')
+  createStepType(
+    @CurrentUser() auth: TenantAuth,
+    @Body(new ZodValidationPipe(createWorkflowStepTypeSchema)) body: z.infer<typeof createWorkflowStepTypeSchema>,
+  ): Promise<WorkflowStepTypeResponse> {
+    return this.workflows.createStepType(auth, body);
+  }
+
+  @ApiDoc({
+    summary: 'A workflow and the steps of its current version, its size and what uses it.',
     response: workflowResponseSchema,
     errors: [400, 404],
   })
@@ -74,10 +135,12 @@ export class WorkflowsController {
       'Steps run in the order given. Each has its checklist, the defects allowed there with their default outcome, ' +
       'the steps a failed piece may go back to (itself or earlier ones), what a pass or a fail must bring, ' +
       'an SOP document, an expected duration and the customer view. Pieces already in production keep the ' +
-      'version they started on. An unknown or inactive defect, step type or SOP file version is a 404.',
+      'version they started on. An unknown or inactive defect, step type or SOP file version is a 404. ' +
+      'Send `based_on_version`, the version the steps were edited from (null for none yet): when someone else ' +
+      'has saved since, nothing is saved and the answer is a 409 `version_changed` with `current_version`.',
     body: workflowStepsSchema,
     response: workflowVersionResponseSchema,
-    errors: [400, 404],
+    errors: [400, 404, { status: 409, schema: versionChangedResponseSchema }],
   })
   @RequirePermission('workflow.write')
   @Put('workflows/:id/steps')

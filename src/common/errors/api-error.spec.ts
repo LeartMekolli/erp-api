@@ -28,6 +28,18 @@ describe('toApiError', () => {
     });
   });
 
+  it("keeps each entry's own code, and only a string one", () => {
+    const errors = [
+      { path: 'blocks.0.unit', message: 'There is no such unit.', code: 'unit_unknown' },
+      { path: 'blocks.1.unit', message: 'Not a unit of area.', code: 3 },
+    ];
+
+    expect(toApiError(new BadRequestException({ code: 'step_price_invalid', message: 'The price has problems', errors })).errors).toEqual([
+      { path: 'blocks.0.unit', message: 'There is no such unit.', code: 'unit_unknown' },
+      { path: 'blocks.1.unit', message: 'Not a unit of area.' },
+    ]);
+  });
+
   it('passes on the extension members of a refusal with a code, and nothing else', () => {
     const lines = [{ position: 0, previous_quote_id: 'q1', quote: null, reasons: [] }];
 

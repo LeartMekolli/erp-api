@@ -5,7 +5,7 @@ import { ApiDoc } from '../../docs/api-doc';
 import { CurrentTenant, CurrentUser } from '../identity/auth-context';
 import type { TenantAuth } from '../identity/auth-context';
 import { RequirePermission } from '../identity/route-markers';
-import { stepPriceResponseSchema } from './pricing-response';
+import { stepPriceRefusedResponseSchema, stepPriceResponseSchema } from './pricing-response';
 import type { StepPriceResponse } from './pricing-response';
 import { StepPricesService, stepPriceSchema } from './step-prices.service';
 
@@ -21,11 +21,15 @@ export class StepPricesController {
     description:
       'Creates or replaces the price for the step and `material_id` (omitted: the default, used for every other ' +
       'material). The cost is built only from the typed blocks; amounts are per piece, `setup` per run and `batch` ' +
-      'per batch. A unit that does not fit its measure, or a named material that cannot be charged as the block ' +
-      'says (such as by weight without a density), is a 400.',
+      'per batch. A step type nobody prices is a 400 `step_not_priced`. Blocks that cannot be used are a 400 ' +
+      '`step_price_invalid` with one entry in `errors` per problem, its `path` at the field (`blocks.2.unit`, ' +
+      '`blocks.0.source.material_id`) and its `code`: `unit_unknown`, `unit_wrong_dimension` (a unit that does not ' +
+      'fit its measure), `measure_not_priced`, `unit_mismatch` (a named material priced in a unit the block cannot ' +
+      'charge), `density_missing` (weight and volume without a density) or `material_not_found`. Messages name no ' +
+      'keys. An unknown step type, or an unknown `material_id` for the price itself, is a 404.',
     body: stepPriceSchema,
     response: stepPriceResponseSchema,
-    errors: [400, 404],
+    errors: [{ status: 400, schema: stepPriceRefusedResponseSchema }, 404],
   })
   @RequirePermission('pricing.write')
   @Put('step-types/:id/prices')
