@@ -1,6 +1,9 @@
 import { z } from 'zod';
 
-/** A skill in the workspace's catalogue (Workflow 2 spec, goal 9). */
+/**
+ * A skill in the workspace's catalogue (Workflow 2 spec, goal 9). The counts ignore `archived`: archiving keeps
+ * who holds it, so on an archived skill they are who would hold it again on restore, though nobody may use it now.
+ */
 export const skillResponseSchema = z.strictObject({
   id: z.uuid(),
   name: z.string(),

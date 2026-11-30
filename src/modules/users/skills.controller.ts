@@ -40,7 +40,8 @@ export class SkillsController {
     description:
       'Each skill carries `holders_count` (active staff whose last day is not past), `expiring_soon_count` ' +
       '(of those, last day within the next 30 days), `expired_count` (active staff past their last day) and ' +
-      "`required_by` (the steps of each workflow's current version that require it), in the workspace's zone.",
+      "`required_by` (the steps of each workflow's current version that require it), in the workspace's zone. " +
+      'An archived skill keeps its counts: they are who would hold it again on restore, though nobody may use it now.',
     query: listSchema,
     response: skillListResponseSchema,
     errors: [400],
@@ -56,7 +57,7 @@ export class SkillsController {
 
   @ApiDoc({
     summary: 'Add a skill a workflow step may require.',
-    description: 'Names are unique per workspace regardless of case (409).',
+    description: 'Names are unique per workspace regardless of case (409 `name_taken`).',
     body: createSchema,
     response: skillResponseSchema,
     errors: [400, 409],
@@ -75,7 +76,7 @@ export class SkillsController {
     description:
       'An archived skill can no longer be given or required, and staff who hold it count as not holding it, ' +
       'so a step that requires it is open only to the owner until it is restored or the step requires another. ' +
-      'Names are unique per workspace regardless of case (409).',
+      'Names are unique per workspace regardless of case (409 `name_taken`).',
     body: updateSchema,
     response: skillResponseSchema,
     errors: [400, 404, 409],

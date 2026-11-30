@@ -38,6 +38,10 @@ export async function isOwner(tx: Prisma.TransactionClient, userId: string): Pro
 const dateOf = (day: string) => new Date(`${day}T00:00:00Z`);
 const dayOf = (date: Date) => date.toISOString().slice(0, 10);
 
+/** The same refusal roles give: a name another skill has, in any case. */
+const nameTaken = (name: string) =>
+  new ConflictException({ code: 'name_taken', message: `A skill named ${name} already exists` });
+
 const emptyUsage = (): SkillUsage => ({ holders_count: 0, expiring_soon_count: 0, expired_count: 0, required_by: [] });
 
 /**
@@ -281,7 +285,7 @@ export class SkillsService {
       where: { name: { equals: name, mode: 'insensitive' }, ...(exceptId ? { id: { not: exceptId } } : {}) },
     });
     if (taken > 0) {
-      throw new ConflictException(`A skill named ${name} already exists`);
+      throw nameTaken(name);
     }
   }
 
@@ -291,7 +295,7 @@ export class SkillsService {
       return await run();
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-        throw new ConflictException(`A skill named ${name} already exists`);
+        throw nameTaken(name);
       }
       throw error;
     }
