@@ -13,7 +13,8 @@ export interface ApiError {
   title: string;
   status: number;
   detail?: string;
-  errors?: { path: string; message: string }[];
+  /** `code` names what is wrong with one field, when a refusal has several kinds of problem. */
+  errors?: { path: string; message: string; code?: string }[];
   /** Names a refusal clients act on, such as `price_changed`; its extension members come with it. */
   code?: string;
   [extension: string]: unknown;
@@ -62,8 +63,12 @@ function errorsOf(exception: HttpException): ApiError['errors'] {
     return undefined;
   }
   return errors
-    .filter((entry): entry is { path: unknown; message: unknown } => typeof entry === 'object' && entry !== null)
-    .map((entry) => ({ path: String(entry.path), message: String(entry.message) }));
+    .filter((entry): entry is { path: unknown; message: unknown; code?: unknown } => typeof entry === 'object' && entry !== null)
+    .map((entry) => ({
+      path: String(entry.path),
+      message: String(entry.message),
+      ...(typeof entry.code === 'string' ? { code: entry.code } : {}),
+    }));
 }
 
 /**

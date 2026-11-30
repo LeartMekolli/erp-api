@@ -142,7 +142,8 @@ export const PERMISSION_CATALOGUE = {
     name: 'View pricing',
     description: 'Lets someone see the pricing setup and the staff breakdown of quotes, with internal costs and margins.',
     sensitive: false,
-    requires: [],
+    // Step prices name their materials and units, which only the catalog lists.
+    requires: ['catalog.read'],
   },
   'pricing.write': {
     area: 'pricing',

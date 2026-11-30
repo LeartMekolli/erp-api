@@ -21,6 +21,19 @@ export const stepTypeResponseSchema = z.strictObject({
 });
 export type StepTypeResponse = z.infer<typeof stepTypeResponseSchema>;
 
+/** A step type on the list, with what its prices cover. */
+export const stepTypeListItemSchema = z.strictObject({
+  ...stepTypeResponseSchema.shape,
+  /**
+   * Whether the step has a default price. A priced step without one refuses, with `step_price_missing`,
+   * every quote through it for a material that has no price of its own. Always false for a not-priced step.
+   */
+  has_default_price: z.boolean(),
+  /** How many materials have their own price on the step. */
+  material_price_count: z.number().int(),
+});
+export type StepTypeListItem = z.infer<typeof stepTypeListItemSchema>;
+
 export const pricingProfileResponseSchema = z.strictObject({
   /** Profit on cost, unless a category or product sets its own. */
   margin_percent: z.string(),
@@ -64,6 +77,31 @@ export const stepPriceResponseSchema = z.strictObject({
   blocks: blocksSchema,
 });
 export type StepPriceResponse = z.infer<typeof stepPriceResponseSchema>;
+
+/** What can be wrong with one field of a step price's blocks, beyond its schema. */
+export const STEP_PRICE_PROBLEMS = [
+  'unit_unknown',
+  'unit_wrong_dimension',
+  'measure_not_priced',
+  'unit_mismatch',
+  'density_missing',
+  'material_not_found',
+] as const;
+export type StepPriceProblem = (typeof STEP_PRICE_PROBLEMS)[number];
+
+/**
+ * A step price refused on save: `step_not_priced` for a step nobody prices, or `step_price_invalid` with
+ * one entry in `errors` per problem, its `path` at the block's field (`blocks.2.unit`). Messages name no keys.
+ */
+export const stepPriceRefusedResponseSchema = z.strictObject({
+  type: z.string(),
+  title: z.string(),
+  status: z.literal(400),
+  detail: z.string(),
+  code: z.enum(['step_not_priced', 'step_price_invalid']),
+  errors: z.array(z.strictObject({ path: z.string(), message: z.string(), code: z.enum(STEP_PRICE_PROBLEMS) })).optional(),
+});
+export type StepPriceRefusedResponse = z.infer<typeof stepPriceRefusedResponseSchema>;
 
 export const marginOverrideResponseSchema = z.strictObject({
   /** Set when the override is a category's; then `product_id` is null, and the other way round. */

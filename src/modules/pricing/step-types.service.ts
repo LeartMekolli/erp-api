@@ -6,8 +6,16 @@ import type { PricingProfile, StepType } from '../../generated/prisma/client';
 import { AuditService } from '../audit/audit.service';
 import type { TenantAuth } from '../identity/auth-context';
 import { amountSchema, conflictOnDuplicate, keySchema, percentSchema } from './decimals';
+import { freeKeyFromName } from './key-from-name';
+
+/** A free step type key made from the name (`casting`, then `casting_2`); see `freeKeyFromName`. */
+export async function stepTypeKeyFor(tx: Prisma.TransactionClient, tenantId: string, name: string): Promise<string> {
+  return freeKeyFromName(tx, { tenantId, table: 'step_type' }, name, 'step', async (base) =>
+    (await tx.stepType.findMany({ where: { key: { startsWith: base } }, select: { key: true } })).map((row) => row.key),
+  );
+}
 import { SUMMARY_GROUPS } from './pricing-response';
-import type { PricingProfileResponse, StepTypeResponse, SummaryGroup } from './pricing-response';
+import type { PricingProfileResponse, StepTypeListItem, StepTypeResponse, SummaryGroup } from './pricing-response';
 
 const nameSchema = z.string().trim().min(1).max(200);
 const positionSchema = z.number().int().min(0).max(10_000);
@@ -16,7 +24,8 @@ const positionSchema = z.number().int().min(0).max(10_000);
 const summaryGroupSchema = z.enum(SUMMARY_GROUPS).nullable();
 
 export const createStepTypeSchema = z.object({
-  key: keySchema,
+  /** Left out: made from the name, numbered when taken (`casting`, `casting_2`). */
+  key: keySchema.optional(),
   name: nameSchema,
   position: positionSchema,
   summary_group: summaryGroupSchema,
@@ -76,8 +85,9 @@ export class StepTypesService {
   async create(auth: TenantAuth, input: z.infer<typeof createStepTypeSchema>): Promise<StepTypeResponse> {
     try {
       return await this.prisma.inTenant(auth.tenantId, async (tx) => {
+        const key = input.key ?? (await stepTypeKeyFor(tx, auth.tenantId, input.name));
         const row = await tx.stepType.create({
-          data: { key: input.key, name: input.name, position: input.position, summaryGroup: input.summary_group },
+          data: { key, name: input.name, position: input.position, summaryGroup: input.summary_group },
         });
         const created = toStepType(row);
         await this.audit.record(tx, {
@@ -89,12 +99,26 @@ export class StepTypesService {
         return created;
       });
     } catch (error) {
-      conflictOnDuplicate(error, `A step type with key ${input.key} already exists`);
+      conflictOnDuplicate(error, input.key ? `A step type with key ${input.key} already exists` : 'Another step type took that key meanwhile');
     }
   }
 
-  async list(tenantId: string): Promise<StepTypeResponse[]> {
-    return (await this.prisma.inTenant(tenantId, (tx) => this.all(tx))).map(toStepType);
+  /** Every step type in chain order, with whether it has a default price and how many materials have their own. */
+  async list(tenantId: string): Promise<StepTypeListItem[]> {
+    return this.prisma.inTenant(tenantId, async (tx) => {
+      const rows = await this.all(tx);
+      // `_all` counts every price, `materialId` only the materials' own, so the default is the difference.
+      const prices = await tx.stepPrice.groupBy({ by: ['stepTypeId'], _count: { _all: true, materialId: true } });
+      const counts = new Map(prices.map((price) => [price.stepTypeId, price._count]));
+      return rows.map((row) => {
+        const count = counts.get(row.id);
+        return {
+          ...toStepType(row),
+          has_default_price: count !== undefined && count._all > count.materialId,
+          material_price_count: count?.materialId ?? 0,
+        };
+      });
+    });
   }
 
   async update(auth: TenantAuth, id: string, patch: z.infer<typeof updateStepTypeSchema>): Promise<StepTypeResponse> {

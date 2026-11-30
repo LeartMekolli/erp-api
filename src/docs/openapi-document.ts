@@ -25,7 +25,11 @@ const PROBLEM_SCHEMA: SchemaObject = {
       items: {
         type: 'object',
         required: ['path', 'message'],
-        properties: { path: { type: 'string' }, message: { type: 'string' } },
+        properties: {
+          path: { type: 'string' },
+          message: { type: 'string' },
+          code: { type: 'string', description: 'What is wrong with this field, when a refusal names several kinds of problem.' },
+        },
       },
     },
     code: { type: 'string', description: 'Names a refusal clients act on, such as `price_changed`.', example: 'price_changed' },

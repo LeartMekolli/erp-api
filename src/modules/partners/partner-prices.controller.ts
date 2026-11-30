@@ -6,7 +6,7 @@ import type { ApiDocOptions } from '../../docs/api-doc';
 import { CurrentPartner, CurrentTenant, CurrentUser } from '../identity/auth-context';
 import type { PartnerAuth, TenantAuth } from '../identity/auth-context';
 import { PartnerAccess, RequirePermission } from '../identity/route-markers';
-import { stepPriceResponseSchema } from '../pricing/pricing-response';
+import { stepPriceRefusedResponseSchema, stepPriceResponseSchema } from '../pricing/pricing-response';
 import type { StepPriceResponse } from '../pricing/pricing-response';
 import { stepPriceSchema } from '../pricing/step-prices.service';
 import { PartnerPricesService } from './partner-prices.service';
@@ -24,11 +24,12 @@ const LIST: ApiDocOptions = {
 const PUT: ApiDocOptions = {
   summary: "Set the partner's price for a step, for one material or as the step's default.",
   description:
-    "The same blocks and checks as the workspace's step prices. A step type nobody prices, such as final QC, is a 400; " +
-    'an unknown step type or material is a 404.',
+    "The same blocks and checks as the workspace's step prices, with the same coded 400s: `step_not_priced` for a " +
+    'step type nobody prices, such as final QC, and `step_price_invalid` with a coded entry in `errors` per problem. ' +
+    'An unknown step type, or an unknown `material_id` for the price itself, is a 404.',
   body: stepPriceSchema,
   response: stepPriceResponseSchema,
-  errors: [400, 404],
+  errors: [{ status: 400, schema: stepPriceRefusedResponseSchema }, 404],
 };
 const COPY: ApiDocOptions = {
   summary: "Copy the workspace's prices for the partner's priced capabilities that it hasn't priced yet.",

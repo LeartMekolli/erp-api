@@ -3,15 +3,30 @@ import { z } from 'zod';
 import { PrismaService } from '../../database/prisma.service';
 import type { Material, Prisma, StepPrice } from '../../generated/prisma/client';
 import { UnitsService } from '../catalog/units';
-import type { UnitDef } from '../catalog/units';
+import type { Dimension, UnitDef } from '../catalog/units';
 import { AuditService } from '../audit/audit.service';
 import type { TenantAuth } from '../identity/auth-context';
 import { MEASURE_DIMENSION, blocksSchema } from './blocks';
 import type { Block, MaterialSource } from './blocks';
 import { percentSchema } from './decimals';
-import type { StepPriceResponse } from './pricing-response';
+import type { StepPriceProblem, StepPriceResponse } from './pricing-response';
 import { materialFit } from './step-cost';
-import type { MaterialFacts } from './step-cost';
+import type { MaterialFacts, StepRefusal } from './step-cost';
+
+/** One problem with a field of a price's blocks. */
+interface PriceProblem {
+  path: string;
+  code: StepPriceProblem;
+  message: string;
+}
+
+const NOT_A_UNIT_OF: Record<Dimension, string> = {
+  length: 'Not a unit of length.',
+  area: 'Not a unit of area.',
+  volume: 'Not a unit of volume.',
+  mass: 'Not a unit of weight.',
+  count: 'Not a unit for counting.',
+};
 
 export const stepPriceSchema = z.object({
   /** Omitted for the step's default price. */
@@ -91,64 +106,86 @@ export class StepPricesService {
       throw new NotFoundException('Step type not found');
     }
     if (stepType.summaryGroup === null) {
-      throw new BadRequestException(`${stepType.key} is not priced, so it can't have a price`);
+      throw new BadRequestException({ code: 'step_not_priced', message: "Nobody prices this step, so it can't have a price." });
     }
     if (input.material_id) {
       await this.findMaterial(tx, input.material_id);
     }
-    await this.checkBlocks(tx, input.blocks);
+    const problems = await this.checkBlocks(tx, input.blocks);
+    if (problems.length > 0) {
+      throw new BadRequestException({ code: 'step_price_invalid', message: "Some of the price's blocks can't be used.", errors: problems });
+    }
   }
 
   /**
    * Save-time checks a schema cannot make (Q3): every unit exists and fits its measure, and every
    * material named on a block exists and can be charged as the block says. The configuration's
-   * material is only known per quote, so it is checked there.
+   * material is only known per quote, so it is checked there. Every problem is returned, each at
+   * its block's field, with messages that name no keys (they are shown to people).
    */
-  private async checkBlocks(tx: Prisma.TransactionClient, blocks: Block[]): Promise<void> {
+  private async checkBlocks(tx: Prisma.TransactionClient, blocks: Block[]): Promise<PriceProblem[]> {
     const units: UnitDef[] = await this.units.all(tx);
-    const unit = (key: string): UnitDef => {
+    const problems: PriceProblem[] = [];
+    const problem = (path: string, code: StepPriceProblem, message: string) => problems.push({ path, code, message });
+
+    const unit = (path: string, key: string): UnitDef | null => {
       const found = units.find((candidate) => candidate.key === key);
-      if (!found) throw new BadRequestException(`Unknown unit ${key}`);
-      return found;
+      if (!found) problem(path, 'unit_unknown', 'There is no such unit.');
+      return found ?? null;
     };
-    const fitsMeasure = (measure: keyof typeof MEASURE_DIMENSION, unitKey: string) => {
+    const fitsMeasure = (at: string, measure: keyof typeof MEASURE_DIMENSION, unitKey: string) => {
       const dimension = MEASURE_DIMENSION[measure];
-      if (!dimension) throw new BadRequestException(`${measure} cannot be priced`);
-      if (unit(unitKey).dimension !== dimension) {
-        throw new BadRequestException(`${unitKey} is not a unit of ${measure} (${dimension})`);
+      if (!dimension) {
+        problem(`${at}.measure`, 'measure_not_priced', "This measure can't be priced.");
+        return;
+      }
+      const found = unit(`${at}.unit`, unitKey);
+      if (found && found.dimension !== dimension) problem(`${at}.unit`, 'unit_wrong_dimension', NOT_A_UNIT_OF[dimension]);
+    };
+    /** The material a block names, or null for the configuration's (or one already reported). */
+    const fixed = async (path: string, source: MaterialSource): Promise<MaterialFacts | null> => {
+      if ('configuration' in source) return null;
+      const material = await tx.material.findUnique({ where: { id: source.material_id } });
+      if (!material) {
+        problem(path, 'material_not_found', 'There is no such material.');
+        return null;
+      }
+      const pricedUnit = units.find((candidate) => candidate.key === material.pricedUnit);
+      return pricedUnit ? { key: material.key, densityGCm3: material.densityGCm3, pricedUnit } : null;
+    };
+    const fits = (refusal: StepRefusal | null, materialPath: string, needPath: string) => {
+      if (refusal?.code === 'density_missing') {
+        problem(materialPath, 'density_missing', "The material has no density, so its weight and volume can't be converted.");
+      } else if (refusal) {
+        problem(needPath, 'unit_mismatch', "The material's price is per a unit that can't be charged this way.");
       }
     };
-    const fixed = async (source: MaterialSource): Promise<MaterialFacts | null> => {
-      if ('configuration' in source) return null;
-      const material = await this.findMaterial(tx, source.material_id);
-      return { key: material.key, densityGCm3: material.densityGCm3, pricedUnit: unit(material.pricedUnit) };
-    };
-    const fits = (refusal: ReturnType<typeof materialFit>) => {
-      if (refusal) throw new BadRequestException(refusal.message);
-    };
 
-    for (const block of blocks) {
+    for (const [index, block] of blocks.entries()) {
+      const at = `blocks.${index}`;
       switch (block.kind) {
         case 'material': {
-          const material = await fixed(block.source);
-          if (material) fits(materialFit(material, block.basis));
+          const material = await fixed(`${at}.source.material_id`, block.source);
+          if (material) fits(materialFit(material, block.basis), `${at}.source.material_id`, `${at}.basis`);
           break;
         }
         case 'machine_time':
         case 'labour':
-          if (block.per) fitsMeasure(block.per.measure, block.per.unit);
+          if (block.per) fitsMeasure(`${at}.per`, block.per.measure, block.per.unit);
           break;
         case 'per_measure':
-          fitsMeasure(block.measure, block.unit);
+          fitsMeasure(at, block.measure, block.unit);
           break;
         case 'batch':
           if (block.material) {
-            const lostIn = unit(block.material.unit);
-            if (lostIn.dimension !== 'mass' && lostIn.dimension !== 'volume') {
-              throw new BadRequestException(`Batch material is an amount of mass or volume, not ${lostIn.key}`);
+            const unitPath = `${at}.material.unit`;
+            const lostIn = unit(unitPath, block.material.unit);
+            if (lostIn && lostIn.dimension !== 'mass' && lostIn.dimension !== 'volume') {
+              problem(unitPath, 'unit_wrong_dimension', 'Not a unit of weight or volume.');
             }
-            const material = await fixed(block.material.source);
-            if (material) fits(materialFit(material, lostIn));
+            const materialPath = `${at}.material.source.material_id`;
+            const material = await fixed(materialPath, block.material.source);
+            if (material && lostIn) fits(materialFit(material, lostIn), materialPath, unitPath);
           }
           break;
         case 'fixed':
@@ -156,6 +193,7 @@ export class StepPricesService {
           break;
       }
     }
+    return problems;
   }
 
   private async findStepType(tx: Prisma.TransactionClient, id: string): Promise<void> {
