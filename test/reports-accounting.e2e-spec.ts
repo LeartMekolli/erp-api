@@ -296,7 +296,9 @@ describe('reporting: the accounting export', () => {
   });
 
   it('refuses a month in the future, and without payment.read', async () => {
-    const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString().slice(0, 7);
+    // The route takes "now" 14 hours ahead of UTC, so near a month's end next month in UTC may already be allowed.
+    const ahead = new Date(Date.now() + 14 * 3_600_000);
+    const next = new Date(Date.UTC(ahead.getUTCFullYear(), ahead.getUTCMonth() + 1, 1)).toISOString().slice(0, 7);
     await w.staff.post('/reports/exports', { kind: 'accounting_invoices', params: { month: next } }).expect(400);
     await w.staff.post('/reports/exports', { kind: 'accounting_invoices', params: { month: '2026-13' } }).expect(400);
     await w.staff.post('/reports/exports', { kind: 'accounting_invoices', params: {} }).expect(400);
