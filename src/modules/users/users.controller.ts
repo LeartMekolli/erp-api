@@ -7,7 +7,13 @@ import { ApiDoc } from '../../docs/api-doc';
 import { CurrentTenant, CurrentUser } from '../identity/auth-context';
 import type { TenantAuth } from '../identity/auth-context';
 import { RequirePermission } from '../identity/route-markers';
-import { type StaffUserResponse, staffUserListResponseSchema, staffUserResponseSchema } from './user-response';
+import {
+  type StaffUserResponse,
+  type UserRolesResponse,
+  staffUserListResponseSchema,
+  staffUserResponseSchema,
+  userRolesResponseSchema,
+} from './user-response';
 import { UsersService } from './users.service';
 
 const listSchema = paginationQuerySchema.extend({
@@ -110,6 +116,7 @@ export class UsersController {
       'Every other role added or removed must hold only permissions the caller has (403 `exceeds_own_permissions`, listing the missing ones). ' +
       'Removing the last active owner is refused (409 `last_owner`).',
     body: setRolesSchema,
+    response: userRolesResponseSchema,
     errors: [400, 401, 403, 404, 409],
   })
   @RequirePermission('role.assign')
@@ -118,7 +125,7 @@ export class UsersController {
     @CurrentUser() auth: TenantAuth,
     @Param('id', new ZodValidationPipe(idSchema)) id: string,
     @Body(new ZodValidationPipe(setRolesSchema)) body: z.infer<typeof setRolesSchema>,
-  ): Promise<{ role_ids: string[] }> {
+  ): Promise<UserRolesResponse> {
     return this.users.setRoles(auth, id, body.role_ids);
   }
 }
