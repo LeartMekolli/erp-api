@@ -8,7 +8,11 @@ import { PrismaService } from '../src/database/prisma.service';
 import { AccessTokenService } from '../src/modules/identity/access-token.service';
 import { permissionListResponseSchema } from '../src/modules/identity/permission-catalogue';
 import { roleListResponseSchema, roleResponseSchema } from '../src/modules/roles/role-response';
-import { staffUserListResponseSchema, staffUserResponseSchema } from '../src/modules/users/user-response';
+import {
+  staffUserListResponseSchema,
+  staffUserResponseSchema,
+  userRolesResponseSchema,
+} from '../src/modules/users/user-response';
 import { expectDocumented } from './documented';
 import { TEST_PASSWORD, createTestTenant, createTestUser, deleteTestTenants } from './factories';
 
@@ -249,6 +253,7 @@ describe('users and roles administration', () => {
         role_ids: [ownerRole, memberRole],
       }).expect(200);
 
+      expectDocumented(userRolesResponseSchema, response.body);
       expect((response.body as { role_ids: string[] }).role_ids.sort()).toEqual([memberRole, ownerRole].sort());
       const entry = await prisma.inTenant(tenant.id, (tx) =>
         tx.auditEntry.findFirstOrThrow({ where: { action: 'user.roles_changed', subjectId: user.id } }),
@@ -652,6 +657,12 @@ describe('users and roles administration', () => {
 
       const taken = await call('patch', `/roles/${packing}`, tenant.ownerToken, { name: 'Finance' }).expect(409);
       expect(codeOf(taken)).toBe('name_taken');
+      // A name taken in another case, by a custom or a system role, is taken too.
+      const renameTo = (name: string) => call('patch', `/roles/${packing}`, tenant.ownerToken, { name });
+      const createNamed = (name: string) => call('post', '/roles', tenant.ownerToken, { name, permissions: [] });
+      expect(codeOf(await renameTo('FINANCE').expect(409))).toBe('name_taken');
+      expect(codeOf(await createNamed('finance').expect(409))).toBe('name_taken');
+      expect(codeOf(await createNamed('Owner').expect(409))).toBe('name_taken');
       await call('patch', `/roles/${packing}`, tenant.ownerToken, { name: 'Dispatch' }).expect(200);
       await call('patch', `/roles/${packing}`, tenant.ownerToken, { name: '' }).expect(400);
 
