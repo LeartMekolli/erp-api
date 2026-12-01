@@ -135,7 +135,9 @@ export class WorkflowsController {
       'Steps run in the order given. Each has its checklist, the defects allowed there with their default outcome, ' +
       'the steps a failed piece may go back to (itself or earlier ones), what a pass or a fail must bring, ' +
       'an SOP document, an expected duration and the customer view. Pieces already in production keep the ' +
-      'version they started on. An unknown or inactive defect, step type or SOP file version is a 404. ' +
+      'version they started on. An unknown defect, step type or SOP file version is a 404. A turned-off defect or ' +
+      'an archived skill is a 400 on its field when added to a step; a step that has it in the current version ' +
+      'keeps it, so turning one off never makes a workflow impossible to save. ' +
       'Send `based_on_version`, the version the steps were edited from (null for none yet): when someone else ' +
       'has saved since, nothing is saved and the answer is a 409 `version_changed` with `current_version`.',
     body: workflowStepsSchema,

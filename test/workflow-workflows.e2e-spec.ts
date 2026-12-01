@@ -392,8 +392,12 @@ describe('workflow: workflows, versions and assignment', () => {
     // A rework target after the step itself.
     await tenant.owner.put(path, withStep(3, { rework_targets: ['final_qc'] })).expect(400);
 
+    // A turned-off defect can't be added: a 400 on the field, not a 404.
     await tenant.owner.patch(`/workflow/defects/${ids.defects.crack}`, { active: false }).expect(200);
-    await tenant.owner.put(path, castSteps(ids)).expect(404);
+    const off = await tenant.owner.put(path, castSteps(ids)).expect(400);
+    expect((off.body as { errors: { path: string }[] }).errors).toEqual([
+      expect.objectContaining({ path: 'steps.2.defects.0.defect_id', message: "Casting can't take crack: it is turned off" }),
+    ]);
     await tenant.owner.patch(`/workflow/defects/${ids.defects.crack}`, { active: true }).expect(200);
 
     for (const body of [
@@ -412,6 +416,37 @@ describe('workflow: workflows, versions and assignment', () => {
 
     await tenant.owner.post('/workflow/workflows', { key: 'cast_rings', name: 'Again' }).expect(409);
     await tenant.owner.post('/workflow/workflows', { key: 'Cast Rings', name: 'Bad key' }).expect(400);
+  });
+
+  it('keeps a turned-off defect on the steps that had it, but refuses adding it to another', async () => {
+    const tenant = await freshTenant();
+    const ids = await setup(tenant);
+    const path = `/workflow/workflows/${ids.workflowId}/steps`;
+    await tenant.owner.put(path, castSteps(ids)).expect(200);
+    await tenant.owner.patch(`/workflow/defects/${ids.defects.crack}`, { active: false }).expect(200);
+
+    // Another step renamed; casting still has crack.
+    const steps = castSteps(ids).steps.map((step) => (step.key === 'plating' ? { ...step, name: 'Gold plating' } : step));
+    const saved = await tenant.owner.put(path, { steps, based_on_version: 1 }).expect(200);
+    expectDocumented(workflowVersionResponseSchema, saved.body);
+    expect((saved.body as { number: number; steps: { key: string; defects: { key: string }[] }[] }).steps[2]).toMatchObject({
+      key: 'casting',
+      defects: [{ key: 'crack' }],
+    });
+
+    // Added to plating, which didn't have it.
+    const withCrack = steps.map((step) =>
+      step.key === 'plating' ? { ...step, defects: [{ defect_id: ids.defects.crack, outcome: 'scrap' }] } : step,
+    );
+    const refused = await tenant.owner.put(path, { steps: withCrack, based_on_version: 2 }).expect(400);
+    expect((refused.body as { errors: { path: string }[] }).errors).toEqual([
+      expect.objectContaining({ path: 'steps.4.defects.0.defect_id', message: "Gold plating can't take crack: it is turned off" }),
+    ]);
+
+    // Dropped from casting, it can't come back while it's off.
+    const withoutCrack = steps.map((step) => (step.key === 'casting' ? { ...step, defects: [] } : step));
+    await tenant.owner.put(path, { steps: withoutCrack, based_on_version: 2 }).expect(200);
+    await tenant.owner.put(path, { steps, based_on_version: 3 }).expect(400);
   });
 
   it('says which steps a partner does, and at which step the partner is owed', async () => {

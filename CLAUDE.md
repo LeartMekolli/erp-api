@@ -21,6 +21,7 @@ First target industry: made-to-order 3D objects (printed and cast parts), decide
 - Tests of scheduled jobs call the per-workspace method, never a handler that goes through every active workspace.
 - A failure that mentions another suite, or a deadlock in cleanup, means isolation is broken: report the root cause to the user instead of patching the test.
 - While developing, hand the user only the affected spec files to run; CI runs the full suite.
+- Test commands always go through the npm scripts, with spec names and no `.spec.ts` or `.e2e-spec.ts` suffix: `npm run test:e2e -- workflow-skills idempotency` and `npm test -- csv`. Never `npx jest` (it skips `--experimental-vm-modules` and the e2e config). Type check: `npx tsc --noEmit`. Full check: `npx tsc --noEmit && npm run lint && npm test && npm run test:e2e`.
 - Never build on a red `master`.
 
 ## Seeds and databases

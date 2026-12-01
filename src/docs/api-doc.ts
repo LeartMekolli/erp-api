@@ -41,7 +41,7 @@ export interface ApiDocError {
   schema: z.ZodType;
 }
 
-/** Added by the document builder to every tenant POST, which IdempotencyInterceptor covers. */
+/** Added by the document builder to every tenant POST, PUT and PATCH, which IdempotencyInterceptor covers. */
 export const IDEMPOTENCY_NOTE =
   'Accepts an `Idempotency-Key` header (1–255 visible ASCII characters): a repeat with the same key and request ' +
   'replays the first response; the same key with a different request is a 409.';

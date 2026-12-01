@@ -166,11 +166,15 @@ describe('API docs', () => {
       expect(statuses(doc.paths['/auth/password-reset/confirm'].post)).not.toContain('403');
     });
 
-    it('describes Idempotency-Key and its 409 on tenant POSTs only', () => {
+    it('describes Idempotency-Key and its 409 on tenant POSTs, PUTs and PATCHes only', () => {
       for (const path of ['/auth/logout', '/files', '/notifications/{id}/read', '/notification-templates/preview']) {
         expect(doc.paths[path].post?.description).toContain(IDEMPOTENCY_NOTE);
         expect(statuses(doc.paths[path].post)).toContain('409');
       }
+      expect(doc.paths['/workflow/workflows/{id}/steps'].put?.description).toContain(IDEMPOTENCY_NOTE);
+      expect(doc.paths['/workflow/workflows/{id}'].patch?.description).toContain(IDEMPOTENCY_NOTE);
+      expect(statuses(doc.paths['/workflow/workflows/{id}'].patch)).toContain('409');
+      expect(doc.paths['/users'].get?.description).not.toContain('Idempotency-Key');
       for (const path of ['/auth/login', '/platform/diagnostics/error']) {
         expect(doc.paths[path].post?.description).not.toContain('Idempotency-Key');
         expect(statuses(doc.paths[path].post)).not.toContain('409');
@@ -218,11 +222,17 @@ describe('API docs', () => {
       }
     });
 
-    it('declares Idempotency-Key as an optional header on tenant POSTs only', () => {
+    it('declares Idempotency-Key as an optional header on tenant POSTs, PUTs and PATCHes only', () => {
       const headers = (operation: OperationObject | undefined) =>
         ((operation?.parameters ?? []) as { name: string; in: string; required?: boolean; schema?: object }[]).filter((parameter) => parameter.in === 'header');
-      for (const path of ['/roles', '/files', '/notifications/{id}/read']) {
-        expect(headers(doc.paths[path].post)).toEqual([
+      for (const operation of [
+        doc.paths['/roles'].post,
+        doc.paths['/files'].post,
+        doc.paths['/notifications/{id}/read'].post,
+        doc.paths['/workflow/workflows/{id}/steps'].put,
+        doc.paths['/workflow/workflows/{id}'].patch,
+      ]) {
+        expect(headers(operation)).toEqual([
           {
             name: 'Idempotency-Key',
             in: 'header',
