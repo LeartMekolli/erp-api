@@ -10,6 +10,7 @@ import { Prisma } from '../../generated/prisma/client';
 import type { Category } from '../../generated/prisma/client';
 import { MEASURE_TYPES } from '../files/measurers';
 import type { MeasureType } from '../files/measurers';
+import { inactiveStepTypes } from '../workflow/step-type-usage';
 import { resolveScale } from './config-check';
 import type { Refusal } from './config-check';
 import { PRODUCT_KINDS, partSizeSchema } from './product-response';
@@ -445,6 +446,8 @@ export class ProductsService {
     });
     if (source.chain) {
       await tx.productChain.create({ data: { productId: product.id } });
+      // Share-lock the step types so none is turned off while the copy takes them (a chain's steps are never off).
+      await inactiveStepTypes(tx, source.steps.map((step) => step.stepTypeId));
       await tx.productStep.createMany({ data: source.steps.map((step) => ({ productId: product.id, stepTypeId: step.stepTypeId })) });
     }
     if (source.margin) {

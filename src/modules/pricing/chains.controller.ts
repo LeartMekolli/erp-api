@@ -80,7 +80,8 @@ export class ChainsController {
     summary: 'Set which steps choosing an option value adds or removes.',
     description:
       'Replaces both lists. Adding a step already in the chain, or removing one that is not, changes nothing; two ' +
-      'chosen values that add and remove the same step make a quote refuse.',
+      'chosen values that add and remove the same step make a quote refuse. A turned-off step can be named in ' +
+      '`remove` but not in `add`.',
     body: stepEffectsSchema,
     response: stepEffectsResponseSchema,
     errors: [400, 404],

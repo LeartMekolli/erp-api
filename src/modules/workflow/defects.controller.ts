@@ -6,8 +6,8 @@ import { CurrentTenant, CurrentUser } from '../identity/auth-context';
 import type { TenantAuth } from '../identity/auth-context';
 import { RequirePermission } from '../identity/route-markers';
 import { DefectsService, createDefectSchema, updateDefectSchema } from './defects.service';
-import { defectResponseSchema } from './workflow-response';
-import type { DefectResponse } from './workflow-response';
+import { defectListItemSchema, defectNameTakenResponseSchema, defectResponseSchema } from './workflow-response';
+import type { DefectListItem, DefectResponse } from './workflow-response';
 
 const idSchema = z.uuid();
 
@@ -18,10 +18,13 @@ export class DefectsController {
 
   @ApiDoc({
     summary: 'Add a defect to the catalogue, a failure reason staff can record when a piece fails a check.',
-    description: 'A key already in use is a 409. Defects are never deleted, since past transitions point at them.',
+    description:
+      'The key is optional and made from the name (`deep_scratch`, then `deep_scratch_2`); a key sent and already in use is a 409. ' +
+      'A name another defect has, in any case, is a 409 `name_taken` with that `defect`. ' +
+      'Defects are never deleted, since past transitions point at them.',
     body: createDefectSchema,
     response: defectResponseSchema,
-    errors: [400],
+    errors: [400, { status: 409, schema: defectNameTakenResponseSchema }],
   })
   @RequirePermission('workflow.write')
   @Post()
@@ -33,12 +36,13 @@ export class DefectsController {
   }
 
   @ApiDoc({
-    summary: 'Every defect in the catalogue, active or not, by key.',
-    response: z.strictObject({ data: z.array(defectResponseSchema) }),
+    summary: 'Every defect in the catalogue, active or not, by key, with the workflow steps that use it.',
+    description: '`used_by` lists the steps of the current version of each workflow that have the defect, one entry per step.',
+    response: z.strictObject({ data: z.array(defectListItemSchema) }),
   })
   @RequirePermission('workflow.read')
   @Get()
-  async list(@CurrentTenant() tenantId: string): Promise<{ data: DefectResponse[] }> {
+  async list(@CurrentTenant() tenantId: string): Promise<{ data: DefectListItem[] }> {
     return { data: await this.defects.list(tenantId) };
   }
 
@@ -46,7 +50,7 @@ export class DefectsController {
     summary: "Rename a defect, or deactivate it so it can't be added to workflow steps any more.",
     body: updateDefectSchema,
     response: defectResponseSchema,
-    errors: [400, 404],
+    errors: [400, 404, { status: 409, schema: defectNameTakenResponseSchema }],
   })
   @RequirePermission('workflow.write')
   @Patch(':id')

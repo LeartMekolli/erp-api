@@ -1,11 +1,13 @@
 import { Module } from '@nestjs/common';
 import { AuditModule } from '../audit/audit.module';
+import { FilesModule } from '../files/files.module';
 import { SettingsModule } from '../settings/settings.module';
 import { DefectsController } from './defects.controller';
 import { DefectsService } from './defects.service';
 import { MovesService } from './moves.service';
 import { PlanningController } from './planning/planning.controller';
 import { PlanningService } from './planning/planning.service';
+import { SopController } from './sop.controller';
 import { WorkOrdersController } from './work-orders.controller';
 import { WorkOrdersService } from './work-orders.service';
 import { WorkflowsController } from './workflows.controller';
@@ -16,8 +18,8 @@ import { WorkflowsService } from './workflows.service';
  * the day's plan per in-house step type (Orders 3 spec).
  */
 @Module({
-  imports: [AuditModule, SettingsModule],
-  controllers: [DefectsController, WorkflowsController, WorkOrdersController, PlanningController],
+  imports: [AuditModule, FilesModule, SettingsModule],
+  controllers: [DefectsController, WorkflowsController, SopController, WorkOrdersController, PlanningController],
   providers: [DefectsService, MovesService, WorkflowsService, WorkOrdersService, PlanningService],
   exports: [WorkOrdersService, MovesService],
 })

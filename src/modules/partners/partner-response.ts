@@ -80,7 +80,8 @@ export const partnerSetupResponseSchema = z.strictObject({
   /** In step type order. */
   capabilities: z.array(
     z.strictObject({
-      step_type: z.strictObject({ id: z.uuid(), key: z.string(), name: z.string() }),
+      /** `active: false` when the step type is turned off: the partner keeps this capability but can't add it again. */
+      step_type: z.strictObject({ id: z.uuid(), key: z.string(), name: z.string(), active: z.boolean() }),
       /** Pieces per job. */
       min_quantity: z.number().int(),
       max_quantity: z.number().int().nullable(),

@@ -19,6 +19,9 @@ const NOT_PRICED = [
   { key: 'packing', name: 'Packing', position: 95 },
 ];
 
+/** A step type that was turned off: nothing uses it, so the demo shows how a turned-off step looks. */
+const TURNED_OFF = { key: 'hand_engraving', name: 'Hand engraving', position: 80 };
+
 const surface = {
   key: 'surface',
   label: 'Surface',
@@ -131,6 +134,11 @@ const WORKFLOWS: Record<string, { key: string; name: string; steps: Record<strin
   },
 };
 
+export interface WorkflowSeedOptions {
+  /** Uploads the demo SOP file. Without one, no SOP is seeded (a file needs an uploader). */
+  uploaderId?: string;
+}
+
 export interface WorkflowSeedCounts {
   skills: number;
   defects: number;
@@ -143,7 +151,11 @@ export interface WorkflowSeedCounts {
  * each workflow assigned to its category. Idempotent: skills (by name, in any case), defects, step types
  * and workflows (by key) that exist are left as they are, and a category that has a workflow keeps it.
  */
-export async function seedWorkflows(prisma: PrismaService, tenantId: string): Promise<WorkflowSeedCounts> {
+export async function seedWorkflows(
+  prisma: PrismaService,
+  tenantId: string,
+  options: WorkflowSeedOptions = {},
+): Promise<WorkflowSeedCounts> {
   const created: WorkflowSeedCounts = { skills: 0, defects: 0, stepTypes: 0, workflows: 0 };
 
   await prisma.inTenant(tenantId, async (tx) => {
@@ -166,6 +178,10 @@ export async function seedWorkflows(prisma: PrismaService, tenantId: string): Pr
     for (const step of NOT_PRICED) {
       if (await tx.stepType.findFirst({ where: { key: step.key } })) continue;
       await tx.stepType.create({ data: { key: step.key, name: step.name, position: step.position, summaryGroup: null } });
+      created.stepTypes++;
+    }
+    if (!(await tx.stepType.findFirst({ where: { key: TURNED_OFF.key } }))) {
+      await tx.stepType.create({ data: { ...TURNED_OFF, summaryGroup: null, active: false } });
       created.stepTypes++;
     }
     const stepTypes = await tx.stepType.findMany({ select: { id: true, key: true, summaryGroup: true } });
@@ -215,6 +231,26 @@ export async function seedWorkflows(prisma: PrismaService, tenantId: string): Pr
           };
         }),
       });
+      // The cast workflow's casting step carries an SOP, created only with the workflow.
+      if (options.uploaderId && workflow.key === 'cast_metal') {
+        const file = await tx.file.create({
+          data: { kind: 'document', name: 'Casting SOP.pdf', ownerType: 'workflow', ownerId: row.id, createdByUserId: options.uploaderId },
+        });
+        const sop = await tx.fileVersion.create({
+          data: {
+            fileId: file.id,
+            number: 1,
+            storageKey: `seed/workflows/${row.id}/casting-sop.pdf`,
+            originalName: 'Casting SOP.pdf',
+            contentType: 'application/pdf',
+            size: 0,
+            status: 'uploaded',
+            uploadedByUserId: options.uploaderId,
+            completedAt: new Date(),
+          },
+        });
+        await tx.workflowStep.updateMany({ where: { versionId: version.id, key: 'casting' }, data: { sopFileVersionId: sop.id } });
+      }
       if (!category.workflowId) {
         await tx.category.update({ where: { id: category.id }, data: { workflowId: row.id } });
       }

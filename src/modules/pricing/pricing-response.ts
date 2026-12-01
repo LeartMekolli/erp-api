@@ -18,6 +18,11 @@ export const stepTypeResponseSchema = z.strictObject({
   summary_group: z.enum(SUMMARY_GROUPS).nullable(),
   /** False for a not-priced step: it can't be in a chain or have a price, and runs in every workflow it is part of. */
   priced: z.boolean(),
+  /**
+   * A step type that is turned off can't be in workflow steps. A step can only be turned off once no current
+   * workflow version, chain or option effect has it; partner capabilities may keep it.
+   */
+  active: z.boolean(),
 });
 export type StepTypeResponse = z.infer<typeof stepTypeResponseSchema>;
 

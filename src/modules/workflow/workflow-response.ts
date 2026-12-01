@@ -37,6 +37,8 @@ export const workflowStepResponseSchema = z.strictObject({
   pass: evidenceResponseSchema,
   fail: evidenceResponseSchema,
   sop_file_version_id: z.uuid().nullable(),
+  /** The step's instructions file, by its name; null when the step has none. */
+  sop: z.strictObject({ file_id: z.uuid(), file_version_id: z.uuid(), name: z.string() }).nullable(),
   expected_minutes: z.string().nullable(),
   customer: z.union([
     z.strictObject({ visible: z.literal(false) }),
@@ -108,25 +110,89 @@ export const versionChangedResponseSchema = z.strictObject({
 export type VersionChangedResponse = z.infer<typeof versionChangedResponseSchema>;
 
 /** A step type as workflow editors see it: no position, summary group or prices. */
-export const workflowStepTypeResponseSchema = z.strictObject({
+export const workflowStepTypeSchema = z.strictObject({
   id: z.uuid(),
   key: z.string(),
   name: z.string(),
   /** False until Pricing gives it a summary group; a step nobody prices runs in every workflow that has it. */
   priced: z.boolean(),
+  /**
+   * A step type that is turned off can't be in workflow steps. A step can only be turned off once no current
+   * workflow version, chain or option effect has it; partner capabilities may keep it.
+   */
+  active: z.boolean(),
 });
-export type WorkflowStepTypeResponse = z.infer<typeof workflowStepTypeResponseSchema>;
+export type WorkflowStepType = z.infer<typeof workflowStepTypeSchema>;
 
-/** A new step type's name is already a step type's, in any case: `step_type` is that one, to use instead. */
+const namedSchema = z.strictObject({ id: z.uuid(), name: z.string() });
+
+/** A workflow step: the workflow it is in and the step's key and name there. */
+export const workflowUseSchema = z.strictObject({
+  workflow: namedSchema,
+  step: z.strictObject({ key: z.string(), name: z.string() }),
+});
+export type WorkflowUse = z.infer<typeof workflowUseSchema>;
+
+/** Where a step type is used. Workflows count by their current version only; one entry per workflow step. */
+export const stepTypeUsageSchema = z.strictObject({
+  workflows: z.array(workflowUseSchema),
+  /** Products with their own chain that has the step type. */
+  products: z.array(namedSchema),
+  /** Categories whose chain has the step type. */
+  categories: z.array(namedSchema),
+  /** Option values whose step effect adds or removes the step type; `option` is the value's option group. */
+  option_values: z.array(z.strictObject({ id: z.uuid(), name: z.string(), option: namedSchema })),
+});
+export type StepTypeUsage = z.infer<typeof stepTypeUsageSchema>;
+
+/** Where a defect is used: the steps of current workflow versions that list it. */
+export const defectUsageSchema = z.strictObject({ workflows: z.array(workflowUseSchema) });
+export type DefectUsage = z.infer<typeof defectUsageSchema>;
+
+/** A skill a workflow step may require; archived ones are listed so a step that keeps one can show its name. */
+export const workflowSkillSchema = z.strictObject({ id: z.uuid(), name: z.string(), archived: z.boolean() });
+export type WorkflowSkill = z.infer<typeof workflowSkillSchema>;
+
+/** A step type in the list, with where it is used. */
+export const workflowStepTypeListItemSchema = workflowStepTypeSchema.extend({ used_by: stepTypeUsageSchema });
+export type WorkflowStepTypeListItem = z.infer<typeof workflowStepTypeListItemSchema>;
+
+/** A step type's name is already another step type's, in any case: `step_type` is that one. */
 export const stepTypeNameTakenResponseSchema = z.strictObject({
   type: z.string(),
   title: z.string(),
   status: z.literal(409),
   detail: z.string(),
   code: z.literal('name_taken'),
-  step_type: workflowStepTypeResponseSchema,
+  step_type: workflowStepTypeSchema,
 });
 export type StepTypeNameTakenResponse = z.infer<typeof stepTypeNameTakenResponseSchema>;
+
+/** A step type can't be turned off while something current uses it: `used_by` says what. */
+export const stepTypeInUseResponseSchema = z.strictObject({
+  type: z.string(),
+  title: z.string(),
+  status: z.literal(409),
+  detail: z.string(),
+  code: z.literal('in_use'),
+  used_by: stepTypeUsageSchema,
+});
+export type StepTypeInUseResponse = z.infer<typeof stepTypeInUseResponseSchema>;
+
+/** A defect's name is already another defect's, in any case: `defect` is that one. */
+export const defectNameTakenResponseSchema = z.strictObject({
+  type: z.string(),
+  title: z.string(),
+  status: z.literal(409),
+  detail: z.string(),
+  code: z.literal('name_taken'),
+  defect: defectResponseSchema,
+});
+export type DefectNameTakenResponse = z.infer<typeof defectNameTakenResponseSchema>;
+
+/** A defect in the list, with where it is used. */
+export const defectListItemSchema = defectResponseSchema.extend({ used_by: defectUsageSchema });
+export type DefectListItem = z.infer<typeof defectListItemSchema>;
 
 export const categoryWorkflowResponseSchema = z.strictObject({
   category_id: z.uuid(),

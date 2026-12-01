@@ -44,10 +44,11 @@ export interface NewUpload {
  * member's export (Reporting 2 spec), or a scheduled export (`report`, its
  * export's id; Orders 3 spec, goal 10), is reached only through the exports
  * routes, by those they are for. A partner's files (its QC photos) are not private: staff see them on
- * the transitions they were attached to.
+ * the transitions they were attached to. A workflow's files (its steps' instructions) are not private either:
+ * partners open them from their jobs.
  */
 export interface FileOwner {
-  type: 'customer' | 'partner' | 'user' | 'report';
+  type: 'customer' | 'partner' | 'user' | 'report' | 'workflow';
   id: string;
 }
 
@@ -109,6 +110,9 @@ export class FilesService implements OnModuleInit {
       }
       if (owner?.type === 'partner' && !(await tx.partner.findUnique({ where: { id: owner.id }, select: { id: true } }))) {
         throw new NotFoundException('Partner not found');
+      }
+      if (owner?.type === 'workflow' && !(await tx.workflow.findUnique({ where: { id: owner.id }, select: { id: true } }))) {
+        throw new NotFoundException('Workflow not found');
       }
       const file = await tx.file.create({
         data: {

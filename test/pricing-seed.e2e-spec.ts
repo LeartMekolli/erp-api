@@ -52,9 +52,26 @@ describe('pricing demo seed', () => {
     ]);
     expect((await prisma.inTenant(tenant.id, (tx) => tx.pricingProfile.findFirstOrThrow())).quoteValidHours).toBe(4);
 
-    // 2 skills, 3 defects, final QC and packing, and one workflow per demo category.
-    expect(await seedWorkflows(prisma, tenant.id)).toEqual({ skills: 2, defects: 3, stepTypes: 2, workflows: 3 });
-    expect(await seedWorkflows(prisma, tenant.id)).toEqual({ skills: 0, defects: 0, stepTypes: 0, workflows: 0 });
+    // 2 skills, 3 defects, final QC, packing and a turned-off step type, and one workflow per demo category.
+    const uploader = await createTestUser(prisma, tenant.id, { roles: [] });
+    expect(await seedWorkflows(prisma, tenant.id, { uploaderId: uploader.id })).toEqual({ skills: 2, defects: 3, stepTypes: 3, workflows: 3 });
+    expect(await seedWorkflows(prisma, tenant.id, { uploaderId: uploader.id })).toEqual({ skills: 0, defects: 0, stepTypes: 0, workflows: 0 });
+    // The turned-off step type is used by nothing; the cast workflow's casting step has an SOP.
+    const turnedOff = await prisma.inTenant(tenant.id, (tx) =>
+      tx.stepType.findFirstOrThrow({
+        where: { key: 'hand_engraving' },
+        include: { _count: { select: { workflowSteps: true, categorySteps: true, productSteps: true, optionEffects: true } } },
+      }),
+    );
+    expect([turnedOff.name, turnedOff.active, turnedOff.summaryGroup]).toEqual(['Hand engraving', false, null]);
+    expect(turnedOff._count).toEqual({ workflowSteps: 0, categorySteps: 0, productSteps: 0, optionEffects: 0 });
+    const castingSop = await prisma.inTenant(tenant.id, (tx) =>
+      tx.workflowStep.findFirstOrThrow({
+        where: { version: { workflow: { key: 'cast_metal' } }, key: 'casting' },
+        include: { sopFileVersion: { include: { file: true } } },
+      }),
+    );
+    expect(castingSop.sopFileVersion).toMatchObject({ status: 'uploaded', file: { name: 'Casting SOP.pdf', kind: 'document', ownerType: 'workflow' } });
     // Workflow 2: casting emails customers; final QC inspects 1 of every 10. The cast steps are partners',
     // so none requires a skill; the printed parts' in-house Final QC requires the Final QC skill.
     const cast = await prisma.inTenant(tenant.id, (tx) =>

@@ -11,7 +11,8 @@ import {
   stepTypeNameTakenResponseSchema,
   versionChangedResponseSchema,
   workflowResponseSchema,
-  workflowStepTypeResponseSchema,
+  workflowStepTypeListItemSchema,
+  workflowStepTypeSchema,
   workflowSummaryResponseSchema,
   workflowVersionResponseSchema,
 } from '../src/modules/workflow/workflow-response';
@@ -308,7 +309,7 @@ describe('workflow: workflows, versions and assignment', () => {
 
     const listed = await editor.get('/workflow/step-types').expect(200);
     const data = (listed.body as { data: { id: string; name: string; priced: boolean }[] }).data;
-    data.forEach((row) => expectDocumented(workflowStepTypeResponseSchema, row));
+    data.forEach((row) => expectDocumented(workflowStepTypeListItemSchema, row));
     // By name, with no pricing.
     expect(data.map((row) => [row.name, row.priced])).toEqual([
       ['casting', true],
@@ -321,7 +322,7 @@ describe('workflow: workflows, versions and assignment', () => {
     ]);
 
     const created = await editor.post('/workflow/step-types', { name: 'Engraving' }).expect(201);
-    expectDocumented(workflowStepTypeResponseSchema, created.body);
+    expectDocumented(workflowStepTypeSchema, created.body);
     expect(created.body).toMatchObject({ key: 'engraving', name: 'Engraving', priced: false });
     const engraving = (created.body as { id: string }).id;
     const priced = (await tenant.owner.get('/pricing/step-types').expect(200)).body as { data: { id: string; position: number; summary_group: string | null }[] };

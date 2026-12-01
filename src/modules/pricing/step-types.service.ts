@@ -6,6 +6,7 @@ import type { PricingProfile, StepType } from '../../generated/prisma/client';
 import { AuditService } from '../audit/audit.service';
 import type { TenantAuth } from '../identity/auth-context';
 import { amountSchema, conflictOnDuplicate, keySchema, percentSchema } from './decimals';
+import { assertStepTypeNameFree } from '../workflow/step-type-names';
 import { freeKeyFromName } from './key-from-name';
 
 /** A free step type key made from the name (`casting`, then `casting_2`); see `freeKeyFromName`. */
@@ -30,11 +31,14 @@ export const createStepTypeSchema = z.object({
   position: positionSchema,
   summary_group: summaryGroupSchema,
 });
-export const updateStepTypeSchema = z.object({
-  name: nameSchema.optional(),
-  position: positionSchema.optional(),
-  summary_group: summaryGroupSchema.optional(),
-});
+/** Strict: turning a step on or off (`active`) is the workflow route's job, so it is a 400 here. */
+export const updateStepTypeSchema = z
+  .object({
+    name: nameSchema.optional(),
+    position: positionSchema.optional(),
+    summary_group: summaryGroupSchema.optional(),
+  })
+  .strict();
 
 export const pricingProfileSchema = z.object({
   margin_percent: percentSchema(0, 1000),
@@ -63,6 +67,7 @@ export function toStepType(row: StepType): StepTypeResponse {
     position: row.position,
     summary_group: row.summaryGroup as SummaryGroup | null,
     priced: row.summaryGroup !== null,
+    active: row.active,
   };
 }
 
@@ -86,6 +91,7 @@ export class StepTypesService {
     try {
       return await this.prisma.inTenant(auth.tenantId, async (tx) => {
         const key = input.key ?? (await stepTypeKeyFor(tx, auth.tenantId, input.name));
+        await assertStepTypeNameFree(tx, input.name);
         const row = await tx.stepType.create({
           data: { key, name: input.name, position: input.position, summaryGroup: input.summary_group },
         });
@@ -99,14 +105,17 @@ export class StepTypesService {
         return created;
       });
     } catch (error) {
-      conflictOnDuplicate(error, input.key ? `A step type with key ${input.key} already exists` : 'Another step type took that key meanwhile');
+      conflictOnDuplicate(
+        error,
+        input.key ? `A step type with key ${input.key} already exists` : 'A step type with this key or name already exists',
+      );
     }
   }
 
   /** Every step type in chain order, with whether it has a default price and how many materials have their own. */
-  async list(tenantId: string): Promise<StepTypeListItem[]> {
+  async list(tenantId: string, includeInactive = false): Promise<StepTypeListItem[]> {
     return this.prisma.inTenant(tenantId, async (tx) => {
-      const rows = await this.all(tx);
+      const rows = (await this.all(tx)).filter((row) => includeInactive || row.active);
       // `_all` counts every price, `materialId` only the materials' own, so the default is the difference.
       const prices = await tx.stepPrice.groupBy({ by: ['stepTypeId'], _count: { _all: true, materialId: true } });
       const counts = new Map(prices.map((price) => [price.stepTypeId, price._count]));
@@ -122,28 +131,35 @@ export class StepTypesService {
   }
 
   async update(auth: TenantAuth, id: string, patch: z.infer<typeof updateStepTypeSchema>): Promise<StepTypeResponse> {
-    return this.prisma.inTenant(auth.tenantId, async (tx) => {
-      const current = await tx.stepType.findUnique({ where: { id } });
-      if (!current) {
-        throw new NotFoundException('Step type not found');
-      }
-      if (patch.summary_group === null && current.summaryGroup !== null && (await this.inUse(tx, id))) {
-        throw new ConflictException(`${current.key} is in a chain, an option effect or a step price, so it stays priced`);
-      }
-      const row = await tx.stepType.update({
-        where: { id },
-        data: { name: patch.name, position: patch.position, summaryGroup: patch.summary_group },
+    try {
+      return await this.prisma.inTenant(auth.tenantId, async (tx) => {
+        const current = await tx.stepType.findUnique({ where: { id } });
+        if (!current) {
+          throw new NotFoundException('Step type not found');
+        }
+        if (patch.summary_group === null && current.summaryGroup !== null && (await this.inUse(tx, id))) {
+          throw new ConflictException(`${current.name} is in a chain, an option effect or a step price, so it stays priced`);
+        }
+        if (patch.name !== undefined) {
+          await assertStepTypeNameFree(tx, patch.name, id);
+        }
+        const row = await tx.stepType.update({
+          where: { id },
+          data: { name: patch.name, position: patch.position, summaryGroup: patch.summary_group },
+        });
+        const updated = toStepType(row);
+        await this.audit.record(tx, {
+          actor: { type: 'user', id: auth.userId },
+          action: 'pricing.changed',
+          subject: { type: 'step_type', id },
+          before: toStepType(current),
+          after: updated,
+        });
+        return updated;
       });
-      const updated = toStepType(row);
-      await this.audit.record(tx, {
-        actor: { type: 'user', id: auth.userId },
-        action: 'pricing.changed',
-        subject: { type: 'step_type', id },
-        before: toStepType(current),
-        after: updated,
-      });
-      return updated;
-    });
+    } catch (error) {
+      conflictOnDuplicate(error, 'Another step type took that name meanwhile');
+    }
   }
 
   /** In chain order: position, then key. */
