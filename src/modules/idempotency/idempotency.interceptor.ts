@@ -18,7 +18,13 @@ import { IdempotencyService } from './idempotency.service';
 const KEY_PATTERN = /^[\x21-\x7e]{1,255}$/;
 
 /**
- * Honours `Idempotency-Key` on tenant-scoped POSTs (ADR 0005.2, plan I1). A
+ * The methods the key covers. A PUT or PATCH can't be safely repeated either: a workflow save sent with
+ * `based_on_version` would read its own first try as someone else's save.
+ */
+export const IDEMPOTENT_METHODS: ReadonlySet<string> = new Set(['POST', 'PUT', 'PATCH']);
+
+/**
+ * Honours `Idempotency-Key` on tenant-scoped POSTs, PUTs and PATCHes (ADR 0005.2, plan I1). A
  * repeat with the same key and request replays the stored response; the same
  * key with another request is a 409. Only successful responses are stored:
  * a failure releases the key, so the client can fix the request and retry.
@@ -37,7 +43,7 @@ export class IdempotencyInterceptor implements NestInterceptor {
     const header = request.headers['idempotency-key'];
     const auth = authOfRequest(request);
 
-    if (request.method !== 'POST' || header === undefined || auth?.scope !== 'tenant') {
+    if (!IDEMPOTENT_METHODS.has(request.method) || header === undefined || auth?.scope !== 'tenant') {
       return next.handle();
     }
     if (typeof header !== 'string' || !KEY_PATTERN.test(header)) {
@@ -59,7 +65,9 @@ export class IdempotencyInterceptor implements NestInterceptor {
       return of(begun.body);
     }
 
-    const declared = this.reflector.get<number | undefined>(HTTP_CODE_METADATA, context.getHandler()) ?? HttpStatus.CREATED;
+    const declared =
+      this.reflector.get<number | undefined>(HTTP_CODE_METADATA, context.getHandler()) ??
+      (request.method === 'POST' ? HttpStatus.CREATED : HttpStatus.OK);
 
     return next.handle().pipe(
       mergeMap(async (body: unknown) => {

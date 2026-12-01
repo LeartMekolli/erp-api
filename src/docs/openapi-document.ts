@@ -5,6 +5,7 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import type { OpenAPIObject, OperationObject, ParameterObject, ReferenceObject, ResponsesObject, SchemaObject } from '@nestjs/swagger';
 import { z } from 'zod';
 import { ConfigService } from '../config/config.service';
+import { IDEMPOTENT_METHODS } from '../modules/idempotency/idempotency.interceptor';
 import { ROUTE_MARKER } from '../modules/identity/route-markers';
 import type { RouteMarker } from '../modules/identity/route-markers';
 import { API_DOC, IDEMPOTENCY_NOTE } from './api-doc';
@@ -131,10 +132,13 @@ const IDEMPOTENCY_KEY_HEADER: ParameterObject = {
   schema: { type: 'string', minLength: 1, maxLength: 255, pattern: '^[\\x21-\\x7E]{1,255}$' },
 };
 
-/** IdempotencyInterceptor covers POSTs made with a tenant token: tenant routes, not public or platform ones. */
-function isTenantPost(route: DocumentedRoute): boolean {
+/**
+ * IdempotencyInterceptor covers POSTs, PUTs and PATCHes made with a tenant token: tenant routes, not public
+ * or platform ones.
+ */
+function isTenantWrite(route: DocumentedRoute): boolean {
   const { marker } = route;
-  if (route.method !== 'post') return false;
+  if (!IDEMPOTENT_METHODS.has(route.method.toUpperCase())) return false;
   return (
     marker?.kind === 'authenticated' ||
     marker?.kind === 'customer' ||
@@ -147,7 +151,7 @@ function isTenantPost(route: DocumentedRoute): boolean {
 function fillOperation(operation: OperationObject, route: DocumentedRoute, ctx: DocContext): void {
   const { doc, marker } = route;
   const isPublic = marker?.kind === 'public';
-  const idempotent = isTenantPost(route);
+  const idempotent = isTenantWrite(route);
   operation.tags = [route.path.split('/')[1] ?? 'api'];
   operation.security = isPublic ? [] : [{ bearer: [] }];
   if (doc) {

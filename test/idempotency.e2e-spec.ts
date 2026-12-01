@@ -63,6 +63,38 @@ describe('idempotency keys', () => {
     expect(await rolesNamed(owner.tenantId, 'Packer')).toBe(1);
   });
 
+  it("a repeated workflow save replays its answer instead of reading as someone else's save", async () => {
+    const owner = await freshOwner();
+    const as = (method: 'put' | 'patch', path: string, body: object, key?: string) => {
+      const pending = request(app.getHttpServer())[method](path).set('Authorization', `Bearer ${owner.token}`);
+      return (key ? pending.set('Idempotency-Key', key) : pending).send(body);
+    };
+    const post = (path: string, body: object) =>
+      request(app.getHttpServer()).post(path).set('Authorization', `Bearer ${owner.token}`).send(body).expect(201);
+    const workflowId = ((await post('/workflow/workflows', { name: 'Retried' })).body as { id: string }).id;
+    const stepTypeId = ((await post('/workflow/step-types', { name: 'Assembly' })).body as { id: string }).id;
+    const path = `/workflow/workflows/${workflowId}/steps`;
+    const body = { steps: [{ key: 'assembly', name: 'Assembly', step_type_id: stepTypeId }], based_on_version: null };
+    const key = newId();
+
+    // The first answer is lost on the way back; the client sends the same save again.
+    const first = await as('put', path, body, key).expect(200);
+    const second = await as('put', path, body, key).expect(200);
+
+    expect(second.headers['idempotent-replayed']).toBe('true');
+    expect(second.body).toEqual(first.body);
+    expect(await prisma.inTenant(owner.tenantId, (tx) => tx.workflowVersion.count({ where: { workflowId } }))).toBe(1);
+    // Without the key, the same save is still told someone else saved first.
+    expect((await as('put', path, body).expect(409)).body).toMatchObject({ code: 'version_changed', current_version: 1 });
+    // The same key on another request is refused, as on a POST.
+    await as('patch', `/workflow/workflows/${workflowId}`, { name: 'Renamed' }, key).expect(409);
+
+    const renameKey = newId();
+    await as('patch', `/workflow/workflows/${workflowId}`, { name: 'Renamed' }, renameKey).expect(200);
+    const replayed = await as('patch', `/workflow/workflows/${workflowId}`, { name: 'Renamed' }, renameKey).expect(200);
+    expect(replayed.headers['idempotent-replayed']).toBe('true');
+  });
+
   it('the same key with another body gives 409', async () => {
     const owner = await freshOwner();
     const key = newId();
