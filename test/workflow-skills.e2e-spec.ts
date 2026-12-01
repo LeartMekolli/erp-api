@@ -240,9 +240,30 @@ describe('workflow: a step requires a skill', () => {
     const open = await put({}).expect(200);
     expect((open.body as { steps: { required_skill_id: string | null }[] }).steps[0]?.required_skill_id).toBeNull();
 
+    // Archived, it can't be added to a step that doesn't require it now.
     await tenant.owner.patch(`/skills/${tenant.skillId}`, { archived: true }).expect(200);
     const archived = await put({ required_skill_id: tenant.skillId }).expect(400);
     expect(detail(archived)).toMatch(/Stone setting/);
+    expect((archived.body as { errors: { path: string }[] }).errors).toEqual([expect.objectContaining({ path: 'steps.0.required_skill_id' })]);
+  });
+
+  it('lets a step keep a skill archived after it was required, so the workflow can still be saved', async () => {
+    const tenant = await freshTenant();
+    const workflowId = id(await tenant.owner.post('/workflow/workflows', { key: 'setting_only', name: 'Setting only' }).expect(201));
+    const path = `/workflow/workflows/${workflowId}/steps`;
+    const setting = { ...tenant.settingStep, required_skill_id: tenant.skillId };
+    await tenant.owner.put(path, { steps: [setting] }).expect(200);
+    await tenant.owner.patch(`/skills/${tenant.skillId}`, { archived: true }).expect(200);
+
+    // The same step, renamed: saved, still requiring the archived skill.
+    const kept = await tenant.owner.put(path, { steps: [{ ...setting, name: 'Setting stones' }], based_on_version: 1 }).expect(200);
+    expectDocumented(workflowVersionResponseSchema, kept.body);
+    expect((kept.body as { steps: { required_skill_id: string | null }[] }).steps[0]?.required_skill_id).toBe(tenant.skillId);
+
+    // Another step can't start requiring it.
+    const second = { ...setting, key: 'second_setting', name: 'Second setting' };
+    const refused = await tenant.owner.put(path, { steps: [setting, second], based_on_version: 2 }).expect(400);
+    expect((refused.body as { errors: { path: string }[] }).errors).toEqual([expect.objectContaining({ path: 'steps.1.required_skill_id' })]);
   });
 
   it('marks the pieces the caller may work, and filters to them', async () => {

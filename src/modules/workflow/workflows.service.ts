@@ -186,18 +186,19 @@ export class WorkflowsService {
           });
         }
       }
-      await this.checkReferences(tx, input);
+      const latest = await tx.workflowVersion.findFirst({
+        where: { workflowId: id },
+        orderBy: { number: 'desc' },
+        include: { steps: { select: { key: true, doneBy: true, config: true } } },
+      });
+      const currentSteps = new Map((latest?.steps ?? []).map((step) => [step.key, step.config as StepConfig]));
+      await this.checkReferences(tx, input, currentSteps);
       const stepTypes = await tx.stepType.findMany({
         where: { id: { in: input.steps.map((step) => step.step_type_id) } },
         select: { id: true, summaryGroup: true },
       });
       const priced = new Set(stepTypes.filter((type) => type.summaryGroup !== null).map((type) => type.id));
 
-      const latest = await tx.workflowVersion.findFirst({
-        where: { workflowId: id },
-        orderBy: { number: 'desc' },
-        include: { steps: { select: { key: true, doneBy: true } } },
-      });
       // A step sent without `done_by` keeps who does it now; a new one is the partner's.
       const before = new Map((latest?.steps ?? []).map((step) => [step.key, step.doneBy as DoneBy]));
       const doneBy = new Map(input.steps.map((step) => [step.key, step.done_by ?? before.get(step.key) ?? 'partner']));
@@ -207,7 +208,7 @@ export class WorkflowsService {
           errors: [{ path: 'payout_step', message: `${input.payout_step} is not a partner step of the workflow` }],
         });
       }
-      await this.checkSkills(tx, input, doneBy);
+      await this.checkSkills(tx, input, doneBy, currentSteps);
 
       const version = await tx.workflowVersion.create({
         data: { workflowId: id, number: (latest?.number ?? 0) + 1, createdByUserId: auth.userId },
@@ -312,17 +313,38 @@ export class WorkflowsService {
   }
 
   /**
-   * Row-level security hides other workspaces' rows, so a foreign id is simply not found. Inactive
-   * defects can't be added to a step.
+   * Row-level security hides other workspaces' rows, so a foreign id is simply not found. An inactive
+   * defect can't be added to a step, but a step that has it in the current version keeps it: turning a
+   * defect off must not make a workflow impossible to save. `current` is the current version's steps by key.
    */
-  private async checkReferences(tx: Prisma.TransactionClient, input: WorkflowStepsInput): Promise<void> {
+  private async checkReferences(
+    tx: Prisma.TransactionClient,
+    input: WorkflowStepsInput,
+    current: Map<string, StepConfig>,
+  ): Promise<void> {
     const stepTypeIds = [...new Set(input.steps.map((step) => step.step_type_id))];
     if ((await tx.stepType.count({ where: { id: { in: stepTypeIds } } })) !== stepTypeIds.length) {
       throw new NotFoundException('Step type not found');
     }
     const defectIds = [...new Set(input.steps.flatMap((step) => step.defects.map((defect) => defect.defect_id)))];
-    if ((await tx.defect.count({ where: { id: { in: defectIds }, active: true } })) !== defectIds.length) {
-      throw new NotFoundException('Defect not found, or not active');
+    const defects = new Map(
+      (await tx.defect.findMany({ where: { id: { in: defectIds } }, select: { id: true, name: true, active: true } })).map(
+        (defect) => [defect.id, defect],
+      ),
+    );
+    if (defects.size !== defectIds.length) {
+      throw new NotFoundException('Defect not found');
+    }
+    const errors = input.steps.flatMap((step, stepAt) => {
+      const had = new Set((current.get(step.key)?.defects ?? []).map((defect) => defect.defect_id));
+      return step.defects.flatMap(({ defect_id }, defectAt) => {
+        const defect = defects.get(defect_id)!;
+        if (defect.active || had.has(defect_id)) return [];
+        return [{ path: `steps.${stepAt}.defects.${defectAt}.defect_id`, message: `${step.name} can't take ${defect.name}: it is turned off` }];
+      });
+    });
+    if (errors.length > 0) {
+      throw new BadRequestException({ message: errors.map((error) => error.message).join('; '), errors });
     }
     const sopIds = [...new Set(input.steps.flatMap((step) => (step.sop_file_version_id ? [step.sop_file_version_id] : [])))];
     if ((await tx.fileVersion.count({ where: { id: { in: sopIds } } })) !== sopIds.length) {
@@ -332,20 +354,32 @@ export class WorkflowsService {
 
   /**
    * A step may require one skill from the catalogue that isn't archived, and only a step the workspace
-   * does in-house: what a partner can do is its capabilities (Workflow 2 spec, goal 11).
+   * does in-house: what a partner can do is its capabilities (Workflow 2 spec, goal 11). A step that
+   * requires an archived skill in the current version may keep it (only the owner can move pieces there
+   * until it changes), so archiving a skill doesn't make the workflow impossible to save.
    */
-  private async checkSkills(tx: Prisma.TransactionClient, input: WorkflowStepsInput, doneBy: Map<string, DoneBy>): Promise<void> {
+  private async checkSkills(
+    tx: Prisma.TransactionClient,
+    input: WorkflowStepsInput,
+    doneBy: Map<string, DoneBy>,
+    current: Map<string, StepConfig>,
+  ): Promise<void> {
     const requiring = input.steps.filter((step) => step.required_skill_id !== null);
     const skillIds = [...new Set(requiring.map((step) => step.required_skill_id!))];
-    const usable = new Set(
-      (await tx.skill.findMany({ where: { id: { in: skillIds }, archivedAt: null }, select: { id: true } })).map((skill) => skill.id),
+    const skills = new Map(
+      (await tx.skill.findMany({ where: { id: { in: skillIds } }, select: { id: true, archivedAt: true } })).map((skill) => [
+        skill.id,
+        skill,
+      ]),
     );
     const errors = requiring.flatMap((step) => {
       const path = `steps.${input.steps.indexOf(step)}.required_skill_id`;
       if (doneBy.get(step.key) !== 'workspace') {
         return [{ path, message: `${step.name} is a partner step; only in-house steps can require a skill` }];
       }
-      if (!usable.has(step.required_skill_id!)) {
+      const skill = skills.get(step.required_skill_id!);
+      const kept = current.get(step.key)?.required_skill_id === step.required_skill_id;
+      if (!skill || (skill.archivedAt !== null && !kept)) {
         return [{ path, message: `${step.name} requires a skill that is not in the catalogue, or is archived` }];
       }
       return [];
