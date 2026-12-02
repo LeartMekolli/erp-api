@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Prisma } from '../../generated/prisma/client';
-import { amountSchema, keySchema } from '../pricing/decimals';
+import { amountSchema, keySchema, positiveAmountSchema } from '../pricing/decimals';
 import { DONE_BY } from './partner-steps';
 
 // What a workflow step is set up with (Workflow/QC spec, goal 3). Stored as the step's `config`,
@@ -91,8 +91,8 @@ export const workflowStepInputSchema = z.strictObject({
   pass: evidenceSchema,
   fail: evidenceSchema,
   sop_file_version_id: z.uuid().nullable().default(null),
-  /** Per piece, in minutes. Stored for delivery estimates and capacity later. */
-  expected_minutes: amountSchema.nullable().default(null),
+  /** Per piece, in minutes, above 0. Stored for delivery estimates and capacity later. */
+  expected_minutes: positiveAmountSchema.nullable().default(null),
   customer: customerSchema,
   /**
    * A partner's step, or one the workspace does in-house. Left out, the step keeps what it was in the
