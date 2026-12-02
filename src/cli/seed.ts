@@ -152,7 +152,7 @@ void runCli(async (app) => {
       `${pricing.tiers} discount tiers, ${pricing.groups} customer groups, ${pricing.speeds} delivery speeds\n`,
   );
 
-  const workflows = await seedWorkflows(prisma, demo.id);
+  const workflows = await seedWorkflows(prisma, demo.id, { uploaderId: uploader.id });
   process.stdout.write(
     `workflows for demo: created ${workflows.skills} skills, ${workflows.defects} defects, ${workflows.stepTypes} step types, ${workflows.workflows} workflows\n`,
   );

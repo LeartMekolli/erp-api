@@ -10,7 +10,14 @@ export async function measuredDesign(
   prisma: PrismaService,
   tenantId: string,
   userId: string,
-  options: { status?: string; measures?: [string, string, string][]; customerId?: string; partnerId?: string } = {},
+  options: {
+    status?: string;
+    measures?: [string, string, string][];
+    customerId?: string;
+    partnerId?: string;
+    /** A workflow's step instructions: a `document` that belongs to the workflow. */
+    workflowId?: string;
+  } = {},
 ): Promise<{ fileId: string; versionId: string }> {
   const measures = options.measures ?? [
     ['volume', '1000', 'mm3'],
@@ -22,10 +29,11 @@ export async function measuredDesign(
   return prisma.inTenant(tenantId, async (tx) => {
     const file = await tx.file.create({
       data: {
-        kind: 'design',
+        kind: options.workflowId ? 'document' : 'design',
         name: 'part.stl',
         declaredUnit: 'mm',
         createdByUserId: userId,
+        ...(options.workflowId ? { ownerType: 'workflow', ownerId: options.workflowId } : {}),
         ...(options.customerId ? { ownerType: 'customer', ownerId: options.customerId } : {}),
         // A partner's own file, such as the QC photo its moves attach.
         ...(options.partnerId ? { ownerType: 'partner', ownerId: options.partnerId } : {}),

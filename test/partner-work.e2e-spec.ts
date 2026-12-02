@@ -113,7 +113,9 @@ describe('partners: working their jobs', () => {
     let sop: string | null = null;
     const changes = overrides
       ? await overrides(async () => {
-          sop = (await measuredDesign(prisma, tenant.id, owner.id, { status: 'uploaded', measures: [] })).versionId;
+          sop = (
+            await measuredDesign(prisma, tenant.id, owner.id, { status: 'uploaded', measures: [], workflowId: cast.workflow.workflowId })
+          ).versionId;
           return sop;
         })
       : {};

@@ -938,6 +938,7 @@ model ProductOptionValue {
 
 // A kind of production operation, as workspace configuration (Pricing spec). The summary group
 // places its cost in the customer summary: material | making | finishing.
+// Names are unique per workspace regardless of case (a unique index on lower(name), in the migration).
 model StepType {
   id           String   @id @default(uuid(7)) @db.Uuid
   tenantId     String   @default(dbgenerated("(current_setting('app.current_tenant_id'::text))::uuid")) @map("tenant_id") @db.Uuid
@@ -947,6 +948,7 @@ model StepType {
   position     Int
   // material | making | finishing; null for a step nobody prices (final QC, packing), never in a chain or priced.
   summaryGroup String?  @map("summary_group")
+  active       Boolean  @default(true)
   createdAt    DateTime @default(now()) @map("created_at")
 
   tenant        Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -1285,6 +1287,7 @@ model CustomerInvitation {
 
 // A catalogued failure reason recorded on a transition (D38). Never deleted, since transitions
 // point at it; an inactive defect can't be added to a workflow step.
+// Names are unique per workspace regardless of case (a unique index on lower(name), in the migration).
 model Defect {
   id        String   @id @default(uuid(7)) @db.Uuid
   tenantId  String   @default(dbgenerated("(current_setting('app.current_tenant_id'::text))::uuid")) @map("tenant_id") @db.Uuid

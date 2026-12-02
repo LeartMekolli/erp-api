@@ -1,8 +1,9 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { z } from 'zod';
 import { PrismaService } from '../../database/prisma.service';
-import type { Prisma, StepType, Workflow, WorkflowVersion } from '../../generated/prisma/client';
+import type { File as FileRow, FileVersion, Prisma, Workflow, WorkflowVersion } from '../../generated/prisma/client';
 import { AuditService } from '../audit/audit.service';
+import { FilesService } from '../files/files.service';
 import type { TenantAuth } from '../identity/auth-context';
 import { conflictOnDuplicate, keySchema } from '../pricing/decimals';
 import { freeKeyFromName } from '../pricing/key-from-name';
@@ -10,13 +11,17 @@ import { stepTypeKeyFor } from '../pricing/step-types.service';
 import type { WorkflowStepRow } from './coverage';
 import { payoutStepId } from './partner-steps';
 import type { DoneBy } from './partner-steps';
+import { assertStepTypeNameFree, toWorkflowStepType } from './step-type-names';
+import { inactiveStepTypes, stepTypeUsage } from './step-type-usage';
 import type { StepConfig, WorkflowStepsInput } from './workflow-config';
 import type {
   CategoryWorkflowResponse,
   ProductWorkflowResponse,
   WorkflowResponse,
+  WorkflowSkill,
   WorkflowStepResponse,
-  WorkflowStepTypeResponse,
+  WorkflowStepType,
+  WorkflowStepTypeListItem,
   WorkflowSummaryResponse,
   WorkflowUsage,
   WorkflowVersionResponse,
@@ -32,8 +37,13 @@ export const createWorkflowSchema = z.object({
 export const renameWorkflowSchema = z.object({ name: nameSchema });
 export const assignWorkflowSchema = z.object({ workflow_id: z.uuid() });
 export const createWorkflowStepTypeSchema = z.object({ name: nameSchema });
+export const updateWorkflowStepTypeSchema = z
+  .object({ name: nameSchema.optional(), active: z.boolean().optional() })
+  .refine((input) => input.name !== undefined || input.active !== undefined, { message: 'Send a name or active' });
 
-type VersionRow = WorkflowVersion & { steps: WorkflowStepRow[] };
+/** A step with its instructions file, as `versionInclude` reads it. */
+type StepWithSop = WorkflowStepRow & { sopFileVersion: (FileVersion & { file: FileRow }) | null };
+type VersionRow = WorkflowVersion & { steps: StepWithSop[] };
 
 /** What `usageOf` needs of a workflow row. */
 const usageInclude = {
@@ -57,7 +67,32 @@ export class WorkflowsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
+    private readonly files: FilesService,
   ) {}
+
+  /** Audits a finished instructions upload for a workflow. */
+  async recordSopUpload(auth: TenantAuth, id: string, fileId: string, fileVersionId: string): Promise<void> {
+    await this.prisma.inTenant(auth.tenantId, (tx) =>
+      this.record(tx, auth, { type: 'workflow', id }, undefined, { sop_file_id: fileId, sop_file_version_id: fileVersionId }),
+    );
+  }
+
+  /** A short-lived link to the instructions of one step of the workflow's current version. */
+  async sop(tenantId: string, id: string, stepKey: string): Promise<{ url: string; expires_at: string }> {
+    const sop = await this.prisma.inTenant(tenantId, async (tx) => {
+      await this.find(tx, id);
+      const latest = await tx.workflowVersion.findFirst({
+        where: { workflowId: id },
+        orderBy: { number: 'desc' },
+        select: { steps: { where: { key: stepKey }, select: { sopFileVersion: { select: { id: true, fileId: true } } } } },
+      });
+      return latest?.steps[0]?.sopFileVersion ?? null;
+    });
+    if (!sop) {
+      throw new NotFoundException('Step instructions not found');
+    }
+    return this.files.downloadUrl(tenantId, sop.fileId, sop.id);
+  }
 
   async create(auth: TenantAuth, input: z.infer<typeof createWorkflowSchema>): Promise<WorkflowSummaryResponse> {
     try {
@@ -117,11 +152,29 @@ export class WorkflowsService {
     });
   }
 
-  /** Every step type by name, for picking a workflow step's type; no position, summary group or prices. */
-  async stepTypes(tenantId: string): Promise<WorkflowStepTypeResponse[]> {
+  /** Every step type by name, for picking a workflow step's type, with where each is used; no position, summary group or prices. */
+  async stepTypes(tenantId: string, includeInactive = false): Promise<WorkflowStepTypeListItem[]> {
     return this.prisma.inTenant(tenantId, async (tx) => {
-      const rows = await tx.stepType.findMany({ orderBy: [{ name: 'asc' }, { key: 'asc' }] });
-      return rows.map(toWorkflowStepType);
+      const rows = await tx.stepType.findMany({
+        where: includeInactive ? {} : { active: true },
+        orderBy: [{ name: 'asc' }, { key: 'asc' }],
+      });
+      const usage = await stepTypeUsage(
+        tx,
+        rows.map((row) => row.id),
+      );
+      return rows.map((row) => ({ ...toWorkflowStepType(row), used_by: usage.get(row.id)! }));
+    });
+  }
+
+  /** Every skill by name, archived ones too, for picking or showing a step's required skill. */
+  async skills(tenantId: string): Promise<WorkflowSkill[]> {
+    return this.prisma.inTenant(tenantId, async (tx) => {
+      const rows = await tx.skill.findMany({
+        select: { id: true, name: true, archivedAt: true },
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      });
+      return rows.map((row) => ({ id: row.id, name: row.name, archived: row.archivedAt !== null }));
     });
   }
 
@@ -130,29 +183,62 @@ export class WorkflowsService {
    * order, and not priced, so Pricing gives it a summary group and a price later. A name a step type
    * already has, in any case, is a 409 `name_taken` naming that step type.
    */
-  async createStepType(auth: TenantAuth, input: z.infer<typeof createWorkflowStepTypeSchema>): Promise<WorkflowStepTypeResponse> {
-    return this.prisma.inTenant(auth.tenantId, async (tx) => {
-      // Takes the step type key lock first, so two creates of the same name can't both pass the name check.
-      const key = await stepTypeKeyFor(tx, auth.tenantId, input.name);
-      const same = await tx.stepType.findFirst({ where: { name: { equals: input.name, mode: 'insensitive' } }, orderBy: { id: 'asc' } });
-      if (same) {
-        throw new ConflictException({
-          code: 'name_taken',
-          message: 'A step with this name already exists',
-          step_type: toWorkflowStepType(same),
+  async createStepType(auth: TenantAuth, input: z.infer<typeof createWorkflowStepTypeSchema>): Promise<WorkflowStepType> {
+    try {
+      return await this.prisma.inTenant(auth.tenantId, async (tx) => {
+        // Takes the step type key lock first, so two creates of the same name can't both pass the name check.
+        const key = await stepTypeKeyFor(tx, auth.tenantId, input.name);
+        await assertStepTypeNameFree(tx, input.name);
+        const last = await tx.stepType.aggregate({ _max: { position: true } });
+        const position = Math.min((last._max.position ?? 0) + STEP_POSITION_GAP, MAX_STEP_POSITION);
+        const row = await tx.stepType.create({ data: { key, name: input.name, position, summaryGroup: null } });
+        await this.audit.record(tx, {
+          actor: { type: 'user', id: auth.userId },
+          action: 'pricing.changed',
+          subject: { type: 'step_type', id: row.id },
+          after: { id: row.id, key: row.key, name: row.name, position: row.position, summary_group: null, priced: false },
         });
-      }
-      const last = await tx.stepType.aggregate({ _max: { position: true } });
-      const position = Math.min((last._max.position ?? 0) + STEP_POSITION_GAP, MAX_STEP_POSITION);
-      const row = await tx.stepType.create({ data: { key, name: input.name, position, summaryGroup: null } });
-      await this.audit.record(tx, {
-        actor: { type: 'user', id: auth.userId },
-        action: 'pricing.changed',
-        subject: { type: 'step_type', id: row.id },
-        after: { id: row.id, key: row.key, name: row.name, position: row.position, summary_group: null, priced: false },
+        return toWorkflowStepType(row);
       });
-      return toWorkflowStepType(row);
-    });
+    } catch (error) {
+      conflictOnDuplicate(error, 'Another step type took that name meanwhile');
+    }
+  }
+
+  /** Renames a step type, or turns it on or off. A workflow keeps the name it gave its step; only the list's name changes. */
+  async updateStepType(auth: TenantAuth, id: string, input: z.infer<typeof updateWorkflowStepTypeSchema>): Promise<WorkflowStepType> {
+    try {
+      return await this.prisma.inTenant(auth.tenantId, async (tx) => {
+        // Locked first: adding paths take it FOR SHARE, so none can add this step type while its use is read.
+        await tx.$queryRaw`SELECT id FROM step_type WHERE id = ${id}::uuid FOR UPDATE`;
+        const current = await tx.stepType.findUnique({ where: { id } });
+        if (!current) {
+          throw new NotFoundException('Step type not found');
+        }
+        if (input.name !== undefined) {
+          await assertStepTypeNameFree(tx, input.name, id);
+        }
+        if (input.active === false && current.active) {
+          const used = (await stepTypeUsage(tx, [id])).get(id)!;
+          if (Object.values(used).some((uses) => uses.length > 0)) {
+            throw new ConflictException({
+              code: 'in_use',
+              message: `${current.name} is used by a workflow, a chain or an option, so it can't be turned off`,
+              used_by: used,
+            });
+          }
+        }
+        const row = await tx.stepType.update({ where: { id }, data: { name: input.name, active: input.active } });
+        const before = toWorkflowStepType(current);
+        const after = toWorkflowStepType(row);
+        if (before.name !== after.name || before.active !== after.active) {
+          await this.record(tx, auth, { type: 'step_type', id }, before, after);
+        }
+        return after;
+      });
+    } catch (error) {
+      conflictOnDuplicate(error, 'Another step type took that name meanwhile');
+    }
   }
 
   async version(tenantId: string, id: string, number: number): Promise<WorkflowVersionResponse> {
@@ -189,10 +275,13 @@ export class WorkflowsService {
       const latest = await tx.workflowVersion.findFirst({
         where: { workflowId: id },
         orderBy: { number: 'desc' },
-        include: { steps: { select: { key: true, doneBy: true, config: true } } },
+        include: { steps: { select: { key: true, doneBy: true, config: true, stepTypeId: true, sopFileVersionId: true } } },
       });
       const currentSteps = new Map((latest?.steps ?? []).map((step) => [step.key, step.config as StepConfig]));
-      await this.checkReferences(tx, input, currentSteps);
+      await this.checkReferences(tx, id, input, {
+        steps: currentSteps,
+        sops: new Map((latest?.steps ?? []).map((step) => [step.key, step.sopFileVersionId])),
+      });
       const stepTypes = await tx.stepType.findMany({
         where: { id: { in: input.steps.map((step) => step.step_type_id) } },
         select: { id: true, summaryGroup: true },
@@ -315,16 +404,29 @@ export class WorkflowsService {
   /**
    * Row-level security hides other workspaces' rows, so a foreign id is simply not found. An inactive
    * defect can't be added to a step, but a step that has it in the current version keeps it: turning a
-   * defect off must not make a workflow impossible to save. `current` is the current version's steps by key.
+   * defect off must not make a workflow impossible to save. `current` is what the current version has: its
+   * steps' config by key, its step types, and its steps' instructions by key. A step's instructions must be a
+   * finished upload of this workflow, unless the step already has them in the current version.
    */
   private async checkReferences(
     tx: Prisma.TransactionClient,
+    workflowId: string,
     input: WorkflowStepsInput,
-    current: Map<string, StepConfig>,
+    { steps: current, sops: currentSops }: { steps: Map<string, StepConfig>; sops: Map<string, string | null> },
   ): Promise<void> {
     const stepTypeIds = [...new Set(input.steps.map((step) => step.step_type_id))];
     if ((await tx.stepType.count({ where: { id: { in: stepTypeIds } } })) !== stepTypeIds.length) {
       throw new NotFoundException('Step type not found');
+    }
+    // A step type can only be turned off once no current version has it, so a turned-off one is never kept.
+    const inactive = await inactiveStepTypes(tx, stepTypeIds);
+    const turnedOff = input.steps.flatMap((step, stepAt) => {
+      const off = inactive.get(step.step_type_id);
+      if (!off) return [];
+      return [{ path: `steps.${stepAt}.step_type_id`, message: `${step.name} can't use ${off.name}: it is turned off` }];
+    });
+    if (turnedOff.length > 0) {
+      throw new BadRequestException({ message: turnedOff.map((error) => error.message).join('; '), errors: turnedOff });
     }
     const defectIds = [...new Set(input.steps.flatMap((step) => step.defects.map((defect) => defect.defect_id)))];
     const defects = new Map(
@@ -347,8 +449,26 @@ export class WorkflowsService {
       throw new BadRequestException({ message: errors.map((error) => error.message).join('; '), errors });
     }
     const sopIds = [...new Set(input.steps.flatMap((step) => (step.sop_file_version_id ? [step.sop_file_version_id] : [])))];
-    if ((await tx.fileVersion.count({ where: { id: { in: sopIds } } })) !== sopIds.length) {
+    const sops = new Map(
+      (
+        await tx.fileVersion.findMany({
+          where: { id: { in: sopIds } },
+          select: { id: true, status: true, file: { select: { kind: true, ownerType: true, ownerId: true } } },
+        })
+      ).map((version) => [version.id, version]),
+    );
+    if (sops.size !== sopIds.length) {
       throw new NotFoundException('SOP file version not found');
+    }
+    const unfit = input.steps.flatMap((step, stepAt) => {
+      const sop = step.sop_file_version_id ? sops.get(step.sop_file_version_id)! : null;
+      if (!sop || currentSops.get(step.key) === step.sop_file_version_id) return [];
+      const { kind, ownerType, ownerId } = sop.file;
+      if (sop.status === 'uploaded' && kind === 'document' && ownerType === 'workflow' && ownerId === workflowId) return [];
+      return [{ path: `steps.${stepAt}.sop_file_version_id`, message: `${step.name}'s instructions must be a finished upload for this workflow` }];
+    });
+    if (unfit.length > 0) {
+      throw new BadRequestException({ message: unfit.map((error) => error.message).join('; '), errors: unfit });
     }
   }
 
@@ -428,7 +548,9 @@ export class WorkflowsService {
   }
 }
 
-const versionInclude = { steps: { include: { stepType: true }, orderBy: { position: 'asc' } } } as const;
+const versionInclude = {
+  steps: { include: { stepType: true, sopFileVersion: { include: { file: true } } }, orderBy: { position: 'asc' } },
+} as const;
 
 function toSummary(row: UsageRow): WorkflowSummaryResponse {
   return { id: row.id, key: row.key, name: row.name, version: row.versions[0]?.number ?? null, ...usageOf(row) };
@@ -444,12 +566,8 @@ function usageOf(row: UsageRow): WorkflowUsage {
   };
 }
 
-function toWorkflowStepType(row: StepType): WorkflowStepTypeResponse {
-  return { id: row.id, key: row.key, name: row.name, priced: row.summaryGroup !== null };
-}
-
 function toStep(
-  step: WorkflowStepRow,
+  step: StepWithSop,
   config: StepConfig,
   defects: Map<string, { key: string; name: string }>,
 ): WorkflowStepResponse {
@@ -471,6 +589,9 @@ function toStep(
     pass: config.pass,
     fail: config.fail,
     sop_file_version_id: step.sopFileVersionId,
+    sop: step.sopFileVersion
+      ? { file_id: step.sopFileVersion.fileId, file_version_id: step.sopFileVersion.id, name: step.sopFileVersion.file.name }
+      : null,
     expected_minutes: step.expectedMinutes?.toFixed() ?? null,
     customer: config.customer.visible ? { ...config.customer, email: config.customer.email ?? false } : config.customer,
     done_by: step.doneBy as DoneBy,

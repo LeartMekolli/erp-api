@@ -30,7 +30,9 @@ const CAPABILITIES: ApiDocOptions = {
   summary: 'Replace the step types the partner can do, with their limits and capacity.',
   description:
     'Each step type once, with pieces per job, the largest piece size and how many pieces per day or week. ' +
-    'Steps nobody prices, such as final QC, are allowed. An unknown step type is a 404.',
+    'Steps nobody prices, such as final QC, are allowed. An unknown step type is a 404. ' +
+    'A turned-off step type can be kept, not added: sending one the partner has no capability for is a 400 on ' +
+    '`capabilities.N.step_type_id`. Leaving it out deletes it.',
   body: capabilitiesSchema,
   response: partnerSetupResponseSchema,
   errors: [400, 404],

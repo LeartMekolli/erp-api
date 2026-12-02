@@ -7,6 +7,7 @@ import { PrismaService } from '../src/database/prisma.service';
 import { AccessTokenService } from '../src/modules/identity/access-token.service';
 import { pricingProfileResponseSchema, stepTypeListItemSchema, stepTypeResponseSchema } from '../src/modules/pricing/pricing-response';
 import type { StepTypeListItem } from '../src/modules/pricing/pricing-response';
+import { stepTypeNameTakenResponseSchema } from '../src/modules/workflow/workflow-response';
 import { expectDocumented } from './documented';
 import { createTestTenant, createTestUser, deleteTestTenants } from './factories';
 
@@ -66,6 +67,8 @@ describe('pricing: step types and the pricing profile', () => {
     data.forEach((step) => expectDocumented(stepTypeListItemSchema, step));
 
     const { id } = created.body as { id: string };
+    // Turning a step off is the workflow route's job; here it is an unknown field.
+    await tenant.owner.patch(`/pricing/step-types/${id}`, { active: false }).expect(400);
     const edited = await tenant.owner.patch(`/pricing/step-types/${id}`, { name: 'Lost-wax casting', position: 35 }).expect(200);
     expect(edited.body).toMatchObject({ key: 'casting', name: 'Lost-wax casting', position: 35 });
   });
@@ -119,6 +122,41 @@ describe('pricing: step types and the pricing profile', () => {
     expect(repriced.body).toMatchObject({ summary_group: 'making', priced: true });
   });
 
+  it('refuses a name another step type has on create and rename', async () => {
+    const tenant = await freshTenant();
+    const existing = (await tenant.owner.post('/pricing/step-types', casting).expect(201)).body as { id: string };
+    const polishing = (
+      await tenant.owner.post('/pricing/step-types', { key: 'polishing', name: 'Polishing', position: 40, summary_group: 'finishing' }).expect(201)
+    ).body as { id: string };
+
+    const created = await tenant.owner
+      .post('/pricing/step-types', { key: 'other_casting', name: 'CASTING', position: 50, summary_group: 'making' })
+      .expect(409);
+    expectDocumented(stepTypeNameTakenResponseSchema, created.body);
+    expect(created.body).toMatchObject({ code: 'name_taken', step_type: { id: existing.id, key: 'casting', name: 'Casting' } });
+
+    const renamed = await tenant.owner.patch(`/pricing/step-types/${polishing.id}`, { name: 'casting' }).expect(409);
+    expectDocumented(stepTypeNameTakenResponseSchema, renamed.body);
+    expect(renamed.body).toMatchObject({ code: 'name_taken', step_type: { id: existing.id } });
+
+    await tenant.owner.patch(`/pricing/step-types/${existing.id}`, { name: 'CASTING' }).expect(200);
+  });
+
+  it('keeps the name a workflow gives a step when the step type is renamed', async () => {
+    const tenant = await freshTenant();
+    const stepType = (await tenant.owner.post('/pricing/step-types', casting).expect(201)).body as { id: string };
+    const workflow = (await tenant.owner.post('/workflow/workflows', { name: 'Cast rings' }).expect(201)).body as { id: string };
+    await tenant.owner
+      .put(`/workflow/workflows/${workflow.id}/steps`, { steps: [{ key: 'casting', name: 'Casting', step_type_id: stepType.id }] })
+      .expect(200);
+
+    await tenant.owner.patch(`/pricing/step-types/${stepType.id}`, { name: 'Lost-wax casting' }).expect(200);
+
+    const read = await tenant.owner.get(`/workflow/workflows/${workflow.id}`).expect(200);
+    const steps = (read.body as { current_version: { steps: { name: string; step_type: { name: string } }[] } }).current_version.steps;
+    expect(steps.map((step) => step.name)).toEqual(['Casting']);
+  });
+
   it('makes a free key from the name when none is sent', async () => {
     const tenant = await freshTenant();
     const create = async (name: string) =>
@@ -130,15 +168,16 @@ describe('pricing: step types and the pricing profile', () => {
     // Renamed, the key stays; a new "Casting" gets the next free one.
     await tenant.owner.patch(`/pricing/step-types/${first.id}`, { name: 'Lost-wax casting' }).expect(200);
     expect((await create('Casting')).key).toBe('casting_2');
-    expect((await create('Lost-wax casting')).key).toBe('lost_wax_casting');
+    // The renamed step holds its new name, in any case.
+    await tenant.owner.post('/pricing/step-types', { name: 'LOST-WAX CASTING', position: 30, summary_group: 'making' }).expect(409);
     expect((await create('3D print')).key).toBe('step_3d_print');
 
-    // Creates at the same time never pick the same key.
-    const keys = await Promise.all(['Plating', 'Plating', 'Plating'].map(create));
+    // Creates at the same time never pick the same key, even from different names with the same base.
+    const keys = await Promise.all(['Plating', 'Plating!', 'Plating?'].map(create));
     expect(keys.map((step) => step.key).sort()).toEqual(['plating', 'plating_2', 'plating_3']);
 
     // A key sent is used as it is, and a taken one is still a 409.
-    await tenant.owner.post('/pricing/step-types', { ...casting, key: 'casting_2' }).expect(409);
+    await tenant.owner.post('/pricing/step-types', { ...casting, name: 'Sand casting', key: 'casting_2' }).expect(409);
   });
 
   it('refuses bad step types', async () => {

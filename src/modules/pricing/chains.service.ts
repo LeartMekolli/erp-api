@@ -12,6 +12,7 @@ import type {
   StepTypeResponse,
   SummaryGroup,
 } from './pricing-response';
+import { inactiveStepTypes } from '../workflow/step-type-usage';
 import { toStepType } from './step-types.service';
 
 const stepIdsSchema = z
@@ -57,7 +58,7 @@ export class ChainsService {
       // instead, and reads the chain as the first one left it.
       await tx.$queryRaw`SELECT id FROM category WHERE id = ${categoryId}::uuid FOR UPDATE`;
       const before = await this.categoryChain(tx, categoryId);
-      await this.checkSteps(tx, input.step_type_ids);
+      await this.checkSteps(tx, input.step_type_ids, { field: 'step_type_ids', ids: input.step_type_ids });
       await tx.categoryStep.deleteMany({ where: { categoryId } });
       await tx.categoryStep.createMany({ data: input.step_type_ids.map((stepTypeId) => ({ categoryId, stepTypeId })) });
       const after = await this.categoryChain(tx, categoryId);
@@ -74,7 +75,7 @@ export class ChainsService {
     return this.prisma.inTenant(auth.tenantId, async (tx) => {
       await tx.$queryRaw`SELECT id FROM product WHERE id = ${productId}::uuid FOR UPDATE`;
       const before = await this.productChain(tx, productId);
-      await this.checkSteps(tx, input.step_type_ids);
+      await this.checkSteps(tx, input.step_type_ids, { field: 'step_type_ids', ids: input.step_type_ids });
       await tx.productChain.upsert({ where: { productId }, create: { productId }, update: {} });
       await tx.productStep.deleteMany({ where: { productId } });
       await tx.productStep.createMany({ data: input.step_type_ids.map((stepTypeId) => ({ productId, stepTypeId })) });
@@ -103,7 +104,7 @@ export class ChainsService {
     return this.prisma.inTenant(auth.tenantId, async (tx) => {
       await tx.$queryRaw`SELECT id FROM option_value WHERE id = ${valueId}::uuid FOR UPDATE`;
       const before = await this.effectsOf(tx, valueId);
-      await this.checkSteps(tx, [...input.add, ...input.remove]);
+      await this.checkSteps(tx, [...input.add, ...input.remove], { field: 'add', ids: input.add }, input.remove);
       await tx.optionStepEffect.deleteMany({ where: { valueId } });
       await tx.optionStepEffect.createMany({
         data: [
@@ -180,7 +181,12 @@ export class ChainsService {
    * Row-level security hides other workspaces' step types, so a foreign id is simply not found. A
    * not-priced step type never takes part in pricing.
    */
-  private async checkSteps(tx: Prisma.TransactionClient, ids: string[]): Promise<void> {
+  private async checkSteps(
+    tx: Prisma.TransactionClient,
+    ids: string[],
+    adding: { field: string; ids: string[] },
+    removing: string[] = [],
+  ): Promise<void> {
     const rows = await tx.stepType.findMany({ where: { id: { in: ids } }, select: { key: true, summaryGroup: true } });
     if (rows.length !== new Set(ids).size) {
       throw new NotFoundException('Step type not found');
@@ -188,6 +194,17 @@ export class ChainsService {
     const unpriced = rows.find((row) => row.summaryGroup === null);
     if (unpriced) {
       throw new BadRequestException(`step_type_ids: ${unpriced.key} is not priced, so it can't be part of a chain`);
+    }
+    // A turned-off step type can't be added. Removing one is still fine: that adds nothing. Its row is still
+    // share-locked, so a turn-off can't slip in between this check and the write.
+    const inactive = await inactiveStepTypes(tx, adding.ids);
+    await inactiveStepTypes(tx, removing);
+    const errors = adding.ids.flatMap((id, at) => {
+      const off = inactive.get(id);
+      return off ? [{ path: `${adding.field}.${at}`, message: `${off.name} is turned off` }] : [];
+    });
+    if (errors.length > 0) {
+      throw new BadRequestException({ message: errors.map((error) => error.message).join('; '), errors });
     }
   }
 

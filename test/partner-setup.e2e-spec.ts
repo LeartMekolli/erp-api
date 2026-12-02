@@ -16,7 +16,7 @@ interface Setup {
   max_open_jobs: number | null;
   accepts_direct_orders: boolean;
   capabilities: {
-    step_type: { id: string; key: string };
+    step_type: { id: string; key: string; active: boolean };
     min_quantity: number;
     max_quantity: number | null;
     max_size_mm: string | null;
@@ -154,7 +154,7 @@ describe('partners: capabilities, capacity, closed periods and offerings', () =>
     expectDocumented(partnerSetupResponseSchema, capabilities.body);
     const casting = (capabilities.body as Setup).capabilities.find((one) => one.step_type.key === 'casting');
     expect(casting).toEqual({
-      step_type: { id: tenant.types.casting, key: 'casting', name: 'casting' },
+      step_type: { id: tenant.types.casting, key: 'casting', name: 'casting', active: true },
       min_quantity: 1,
       max_quantity: 500,
       max_size_mm: '40',
@@ -252,6 +252,30 @@ describe('partners: capabilities, capacity, closed periods and offerings', () =>
     await tenant.staff.get(`/partners/${other.castco}/setup`).expect(404);
     await tenant.staff.put(`/partners/${other.castco}/capabilities`, castLine(tenant)).expect(404);
     await tenant.castcoOwner.put(`/partner-portal/partners/${tenant.metalworks}/capabilities`, castLine(tenant)).expect(404);
+  });
+
+  it('lets a partner keep a capability for a turned-off step, not add one', async () => {
+    const tenant = await freshTenant();
+    const kept = `/partners/${tenant.castco}/capabilities`;
+    const another = `/partners/${tenant.metalworks}/capabilities`;
+    await tenant.staff.put(kept, castLine(tenant)).expect(200);
+
+    // Nothing current uses casting (no workflow, chain or effect), so it can be turned off.
+    await tenant.staff.patch(`/workflow/step-types/${tenant.types.casting}`, { active: false }).expect(200);
+
+    const again = await tenant.staff.put(kept, castLine(tenant)).expect(200);
+    expectDocumented(partnerSetupResponseSchema, again.body);
+    const casting = (again.body as Setup).capabilities.find((one) => one.step_type.id === tenant.types.casting);
+    expect(casting?.step_type).toMatchObject({ active: false });
+
+    const refused = await tenant.staff.put(another, { capabilities: [castLine(tenant).capabilities[2]] }).expect(400);
+    expect(refused.body).toMatchObject({ errors: [{ path: 'capabilities.0.step_type_id' }] });
+
+    // Leaving it out deletes it, and then it can't come back.
+    const without = castLine(tenant).capabilities.filter((one) => one.step_type_id !== tenant.types.casting);
+    const left = await tenant.staff.put(kept, { capabilities: without }).expect(200);
+    expect((left.body as Setup).capabilities.some((one) => one.step_type.id === tenant.types.casting)).toBe(false);
+    await tenant.staff.put(kept, castLine(tenant)).expect(400);
   });
 
   it('tells staff once when the partner is ready for approval', async () => {

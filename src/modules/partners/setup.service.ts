@@ -6,6 +6,7 @@ import { AuditService } from '../audit/audit.service';
 import type { TenantAuth } from '../identity/auth-context';
 import { localDate } from '../orders/dates';
 import { positiveAmountSchema } from '../pricing/decimals';
+import { inactiveStepTypes } from '../workflow/step-type-usage';
 import { CAPACITY_PERIODS } from './partner-response';
 import type { CapacityHistoryResponse, PartnerSetupResponse } from './partner-response';
 import { lockPartner } from './partners.service';
@@ -134,6 +135,20 @@ export class SetupService {
       if ((await tx.stepType.count({ where: { id: { in: ids } } })) !== ids.length) {
         throw new NotFoundException('Step type not found');
       }
+      // A partner may keep a capability for a turned-off step type, not add one.
+      const inactive = await inactiveStepTypes(tx, ids);
+      if (inactive.size > 0) {
+        const had = await tx.partnerCapability.findMany({ where: { partnerId }, select: { stepTypeId: true } });
+        const kept = new Set(had.map((one) => one.stepTypeId));
+        const errors = ids.flatMap((stepTypeId, at) => {
+          const off = inactive.get(stepTypeId);
+          if (!off || kept.has(stepTypeId)) return [];
+          return [{ path: `capabilities.${at}.step_type_id`, message: `${off.name} is turned off` }];
+        });
+        if (errors.length > 0) {
+          throw new BadRequestException({ message: errors.map((error) => error.message).join('; '), errors });
+        }
+      }
       await tx.partnerCapability.deleteMany({ where: { partnerId } });
       await tx.partnerCapability.createMany({
         data: input.capabilities.map((one) => ({
@@ -222,7 +237,7 @@ export class SetupService {
       max_open_jobs: partner.maxOpenJobs,
       accepts_direct_orders: partner.acceptsDirectOrders,
       capabilities: partner.capabilities.map((one) => ({
-        step_type: { id: one.stepType.id, key: one.stepType.key, name: one.stepType.name },
+        step_type: { id: one.stepType.id, key: one.stepType.key, name: one.stepType.name, active: one.stepType.active },
         min_quantity: one.minQuantity,
         max_quantity: one.maxQuantity,
         max_size_mm: one.maxSizeMm?.toFixed() ?? null,

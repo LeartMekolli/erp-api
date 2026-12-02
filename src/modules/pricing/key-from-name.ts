@@ -27,6 +27,11 @@ export function firstFreeKey(base: string, taken: ReadonlySet<string>): string {
   return `${base}_${n}`;
 }
 
+/** Creates in the same workspace and table take turns until the transaction ends (what `freeKeyFromName` takes). */
+export async function lockKeys(tx: Prisma.TransactionClient, scope: { tenantId: string; table: string }): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${scope.table}_key:${scope.tenantId}`}, 0))`;
+}
+
 /**
  * A free key made from `name` for a table whose keys are unique per workspace. Two creates in the
  * same workspace would otherwise pick the same one, so they take turns on `scope` until the
@@ -39,7 +44,7 @@ export async function freeKeyFromName(
   fallback: string,
   startingWith: (base: string) => Promise<string[]>,
 ): Promise<string> {
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${scope.table}_key:${scope.tenantId}`}, 0))`;
+  await lockKeys(tx, scope);
   const base = keyFromName(name, fallback);
   return firstFreeKey(base, new Set(await startingWith(base)));
 }
