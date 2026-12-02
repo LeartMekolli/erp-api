@@ -132,6 +132,16 @@ describe('workflow: step instructions (SOP)', () => {
     // The partner's own route for these instructions is covered in partner-work, with a workflow-owned file.
   });
 
+  it.each(['measuring', 'measured'])('accepts an SOP that measuring has moved on to %s', async (status) => {
+    const tenant = await freshTenant();
+    const sop = await finishedSop(tenant, tenant.workflow);
+    // Completing queues file.measure, which moves even a PDF on within seconds; set it here instead of waiting for the job.
+    await prisma.inTenant(tenant.id, (tx) => tx.fileVersion.update({ where: { id: sop.versionId }, data: { status } }));
+
+    const saved = await tenant.editor.put(`/workflow/workflows/${tenant.workflow}/steps`, tenant.steps(sop.versionId)).expect(200);
+    expect(saved.body).toMatchObject({ steps: [{ sop_file_version_id: sop.versionId }] });
+  });
+
   it('refuses an SOP that is not a finished upload for this workflow', async () => {
     const tenant = await freshTenant();
     const path = `/workflow/workflows/${tenant.workflow}/steps`;
