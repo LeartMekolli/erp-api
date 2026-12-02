@@ -28,6 +28,8 @@ import type {
 } from './workflow-response';
 
 const nameSchema = z.string().trim().min(1).max(200);
+/** A finished upload: completing queues file.measure, which moves even a PDF on to measuring, then measured. */
+const FINISHED = ['uploaded', 'measuring', 'measured'];
 
 export const createWorkflowSchema = z.object({
   /** Left out: made from the name, numbered when taken (`cast_rings`, `cast_rings_2`). */
@@ -464,7 +466,7 @@ export class WorkflowsService {
       const sop = step.sop_file_version_id ? sops.get(step.sop_file_version_id)! : null;
       if (!sop || currentSops.get(step.key) === step.sop_file_version_id) return [];
       const { kind, ownerType, ownerId } = sop.file;
-      if (sop.status === 'uploaded' && kind === 'document' && ownerType === 'workflow' && ownerId === workflowId) return [];
+      if (FINISHED.includes(sop.status) && kind === 'document' && ownerType === 'workflow' && ownerId === workflowId) return [];
       return [{ path: `steps.${stepAt}.sop_file_version_id`, message: `${step.name}'s instructions must be a finished upload for this workflow` }];
     });
     if (unfit.length > 0) {
