@@ -112,6 +112,18 @@ describe('workflow step configuration', () => {
     expect(workflowStepsSchema.safeParse({ steps: [step('casting', { done_by: 'customer' })] }).success).toBe(false);
   });
 
+  it('takes expected minutes above 0, or none', () => {
+    for (const expected_minutes of ['0.5', '45', null]) {
+      const result = workflowStepsSchema.safeParse({ steps: [step('casting', { expected_minutes })] });
+      expect({ expected_minutes, success: result.success }).toEqual({ expected_minutes, success: true });
+    }
+    for (const expected_minutes of ['0', '0.000', '-5', '']) {
+      const result = workflowStepsSchema.safeParse({ steps: [step('casting', { expected_minutes })] });
+      expect({ expected_minutes, success: result.success }).toEqual({ expected_minutes, success: false });
+      if (!result.success) expect(result.error.issues[0].path).toEqual(['steps', 0, 'expected_minutes']);
+    }
+  });
+
   it('refuses a customer-visible step without a customer name', () => {
     const result = workflowStepsSchema.safeParse({ steps: [step('casting', { customer: { visible: true } })] });
     expect(result.success).toBe(false);
