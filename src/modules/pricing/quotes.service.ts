@@ -616,7 +616,7 @@ export class QuotesService {
   async get(tenantId: string, id: string): Promise<QuoteResponse> {
     return this.prisma.inTenant(tenantId, async (tx) => {
       const row = await this.find(tx, id);
-      return toStaffView(row, (await workflowOf(tx, [row])).get(row.id) ?? null);
+      return toStaffView(row, (await workflowOf(tx, [row])).get(row.id)!);
     });
   }
 
@@ -639,7 +639,7 @@ export class QuotesService {
       });
       const page = toPage(rows, query.limit, secret);
       const workflows = await workflowOf(tx, page.data);
-      return { data: page.data.map((row) => toStaffView(row, workflows.get(row.id) ?? null)), next_cursor: page.next_cursor };
+      return { data: page.data.map((row) => toStaffView(row, workflows.get(row.id)!)), next_cursor: page.next_cursor };
     });
   }
 
@@ -670,9 +670,8 @@ export class QuotesService {
       quantity: pieces,
     };
     // The quote's own version and steps, so a version saved later changes neither the cost nor which
-    // steps are the partner's. A row from before quotes recorded them falls back to the newest
-    // version, until the reset in Task 7.
-    const fixed = quote.workflowVersionId ? { versionId: quote.workflowVersionId, stepIds: quote.stepIds } : undefined;
+    // steps are the partner's.
+    const fixed = { versionId: quote.workflowVersionId, stepIds: quote.stepIds };
     const result = await this.run(
       tx,
       quote.tenantId,
@@ -933,7 +932,7 @@ function toSummary(row: Quote, productName: string): QuoteSummaryResponse {
 
 /** The version a quote was priced on, with the quote's steps in workflow order. */
 async function workflowOf(tx: Prisma.TransactionClient, rows: Quote[]): Promise<Map<string, QuoteResponse['workflow']>> {
-  const versionIds = [...new Set(rows.flatMap((row) => (row.workflowVersionId ? [row.workflowVersionId] : [])))];
+  const versionIds = [...new Set(rows.map((row) => row.workflowVersionId))];
   const versions = await tx.workflowVersion.findMany({
     where: { id: { in: versionIds } },
     select: { id: true, number: true, workflow: { select: { id: true, name: true } }, steps: { select: { id: true, key: true, name: true } } },
@@ -941,8 +940,10 @@ async function workflowOf(tx: Prisma.TransactionClient, rows: Quote[]): Promise<
   const byVersion = new Map(versions.map((version) => [version.id, version]));
   const views = new Map<string, QuoteResponse['workflow']>();
   for (const row of rows) {
-    const version = row.workflowVersionId ? byVersion.get(row.workflowVersionId) : undefined;
-    if (!version) continue;
+    const version = byVersion.get(row.workflowVersionId);
+    if (!version) {
+      throw new Error(`Quote ${row.id} has no workflow version`);
+    }
     const steps = new Map(version.steps.map((step) => [step.id, step]));
     views.set(row.id, {
       id: version.workflow.id,

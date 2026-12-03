@@ -184,6 +184,23 @@ describe("portal: save a quote as the customer's own product", () => {
     });
   });
 
+  it("a private copy runs its source's own workflow", async () => {
+    const w = await workspace();
+    // The source has its own workflow, not its category's: casting only.
+    const own = ((await w.staff.post('/workflow/workflows', { key: 'own_casting', name: 'Own casting' }).expect(201)).body as { id: string }).id;
+    await w.staff
+      .put(`/workflow/workflows/${own}/steps`, { steps: [{ key: 'casting', name: 'Casting', step_type_id: w.setup.steps.casting }] })
+      .expect(200);
+    await w.staff.put(`/workflow/products/${w.setup.productId}/workflow`, { workflow_id: own }).expect(200);
+
+    const original = await lunaQuote(w);
+    const saved = (await w.ben.post(portal(w.luna, '/products'), { quote_id: original.id, name: 'Luna Moon Ring' }).expect(201))
+      .body as PortalProduct;
+
+    const copy = await w.staff.get(`/workflow/products/${saved.id}/workflow`).expect(200);
+    expect(copy.body).toEqual({ product_id: saved.id, workflow: { id: own, key: 'own_casting', name: 'Own casting' }, own: true });
+  });
+
   it("keeps the saved product to its customer, and refuses quotes it can't be made from", async () => {
     const w = await workspace();
     const original = await lunaQuote(w);

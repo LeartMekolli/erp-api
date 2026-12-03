@@ -260,7 +260,7 @@ describe('partners: capabilities, capacity, closed periods and offerings', () =>
     const another = `/partners/${tenant.metalworks}/capabilities`;
     await tenant.staff.put(kept, castLine(tenant)).expect(200);
 
-    // Nothing current uses casting (no workflow, chain or effect), so it can be turned off.
+    // Nothing current uses casting (no workflow has it), so it can be turned off.
     await tenant.staff.patch(`/workflow/step-types/${tenant.types.casting}`, { active: false }).expect(200);
 
     const again = await tenant.staff.put(kept, castLine(tenant)).expect(200);

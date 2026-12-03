@@ -148,7 +148,7 @@ void runCli(async (app) => {
 
   const pricing = await seedPricing(prisma, demo.id);
   process.stdout.write(
-    `pricing for demo: created ${pricing.stepTypes} step types, ${pricing.stepPrices} step prices, ${pricing.chains} chains, ` +
+    `pricing for demo: created ${pricing.stepTypes} step types, ${pricing.stepPrices} step prices, ` +
       `${pricing.tiers} discount tiers, ${pricing.groups} customer groups, ${pricing.speeds} delivery speeds\n`,
   );
 

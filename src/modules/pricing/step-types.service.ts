@@ -112,7 +112,7 @@ export class StepTypesService {
     }
   }
 
-  /** Every step type in chain order, with whether it has a default price and how many materials have their own. */
+  /** Every step type in position order, with whether it has a default price and how many materials have their own. */
   async list(tenantId: string, includeInactive = false): Promise<StepTypeListItem[]> {
     return this.prisma.inTenant(tenantId, async (tx) => {
       const rows = (await this.all(tx)).filter((row) => includeInactive || row.active);
@@ -138,7 +138,7 @@ export class StepTypesService {
           throw new NotFoundException('Step type not found');
         }
         if (patch.summary_group === null && current.summaryGroup !== null && (await this.inUse(tx, id))) {
-          throw new ConflictException(`${current.name} is in a chain, an option effect or a step price, so it stays priced`);
+          throw new ConflictException(`${current.name} has a step price, so it stays priced`);
         }
         if (patch.name !== undefined) {
           await assertStepTypeNameFree(tx, patch.name, id);
@@ -162,19 +162,13 @@ export class StepTypesService {
     }
   }
 
-  /** In chain order: position, then key. */
+  /** Position, then key. */
   async all(tx: Prisma.TransactionClient): Promise<StepType[]> {
     return tx.stepType.findMany({ orderBy: [{ position: 'asc' }, { key: 'asc' }] });
   }
 
   private async inUse(tx: Prisma.TransactionClient, stepTypeId: string): Promise<boolean> {
-    const counts = await Promise.all([
-      tx.categoryStep.count({ where: { stepTypeId } }),
-      tx.productStep.count({ where: { stepTypeId } }),
-      tx.optionStepEffect.count({ where: { stepTypeId } }),
-      tx.stepPrice.count({ where: { stepTypeId } }),
-    ]);
-    return counts.some((count) => count > 0);
+    return (await tx.stepPrice.count({ where: { stepTypeId } })) > 0;
   }
 }
 

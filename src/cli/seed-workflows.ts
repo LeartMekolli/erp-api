@@ -5,8 +5,8 @@ import { workflowStepsSchema } from '../modules/workflow/workflow-config';
 import type { StepConfig } from '../modules/workflow/workflow-config';
 
 // Demo workflows for the demo catalog and pricing (`seed-catalog.ts`, `seed-pricing.ts`): the checked
-// steps printed and cast parts go through, from making to packing. Every step type a demo chain or
-// option effect can price has a step, so every demo product can be quoted.
+// steps printed and cast parts go through, from making to packing. Every step type a demo product
+// prices has a step, so every demo product can be quoted.
 
 const DEFECTS = [
   { key: 'porosity', name: 'Porosity' },

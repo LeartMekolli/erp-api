@@ -11,7 +11,7 @@ export interface AssemblyStaffClient extends StaffClient {
 
 /**
  * The pendant set (Orders spec, "Done when" 6), on top of `pricedCastPart`, published:
- * - Pendant: a ready-made cast part on the cast chain and workflow, sizes S (0.9) and M (1), the 10 mm cube.
+ * - Pendant: a ready-made cast part on the cast workflow, sizes S (0.9) and M (1), the 10 mm cube.
  * - Bail: a ready-made printed part in pattern resin (fixed), no sizing, one `print` step (machine time 10 min
  *   at 6/h) on a "Printed parts" workflow print → final QC → packing.
  * - Pendant set: an assembly offering material and finish, made of the pendant ×1 at M and the bail ×2, on an

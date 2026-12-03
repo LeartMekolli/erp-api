@@ -24,7 +24,7 @@ describe("where a piece stands for the partner", () => {
   });
 
   it('reads only the path it is given: a partner step left off the path never counts as ahead', () => {
-    // A priced step the group's chain leaves out is not on its path.
+    // A priced step the group's steps leave out is not on its path.
     const shortened = path.filter((step) => step.id !== 'cast');
     expect(stageOf(shortened, { status: 'active', currentStepId: 'check' })).toBe('done');
   });

@@ -205,6 +205,18 @@ describe('API docs', () => {
       expect(problemOf(doc.paths['/orders/{id}/comments'].post, '404')).toEqual(problem);
     });
 
+    it('has no route for price chains or option step effects', () => {
+      const removed = [
+        '/pricing/categories/{id}/steps',
+        '/pricing/products/{id}/steps',
+        '/pricing/option-values/{id}/step-effects',
+      ];
+      for (const path of removed) {
+        expect([path, Object.keys(doc.paths).includes(path)]).toEqual([path, false]);
+      }
+      expect(Object.keys(doc.paths).filter((path) => /\/steps$|step-effects$/.test(path) && path.startsWith('/pricing'))).toEqual([]);
+    });
+
     it('documents a saved quote as a 201 and a refused one as a 200', () => {
       const bodyOf = (operation: OperationObject | undefined, status: string) => {
         const response = operation?.responses[status] as ResponseObject | undefined;

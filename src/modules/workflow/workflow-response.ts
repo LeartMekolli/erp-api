@@ -144,7 +144,7 @@ export const workflowStepTypeSchema = z.strictObject({
   priced: z.boolean(),
   /**
    * A step type that is turned off can't be in workflow steps. A step can only be turned off once no current
-   * workflow version, chain or option effect has it; partner capabilities may keep it.
+   * workflow version has it; partner capabilities may keep it.
    */
   active: z.boolean(),
 });
@@ -162,12 +162,6 @@ export type WorkflowUse = z.infer<typeof workflowUseSchema>;
 /** Where a step type is used. Workflows count by their current version only; one entry per workflow step. */
 export const stepTypeUsageSchema = z.strictObject({
   workflows: z.array(workflowUseSchema),
-  /** Products with their own chain that has the step type. */
-  products: z.array(namedSchema),
-  /** Categories whose chain has the step type. */
-  categories: z.array(namedSchema),
-  /** Option values whose step effect adds or removes the step type; `option` is the value's option group. */
-  option_values: z.array(z.strictObject({ id: z.uuid(), name: z.string(), option: namedSchema })),
 });
 export type StepTypeUsage = z.infer<typeof stepTypeUsageSchema>;
 

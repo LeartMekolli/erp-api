@@ -63,7 +63,7 @@ const usageInclude = {
 } as const satisfies Prisma.WorkflowInclude;
 type UsageRow = Prisma.WorkflowGetPayload<{ include: typeof usageInclude }>;
 
-/** Step types go after the last one in chain order, within what the pricing routes accept. */
+/** Step types go after the last one in position order, within what the pricing routes accept. */
 const STEP_POSITION_GAP = 10;
 const MAX_STEP_POSITION = 10_000;
 
@@ -185,7 +185,7 @@ export class WorkflowsService {
   }
 
   /**
-   * A step type made from inside a workflow: its key from the name, after the last step type in chain
+   * A step type made from inside a workflow: its key from the name, after the last step type in position
    * order, and not priced, so Pricing gives it a summary group and a price later. A name a step type
    * already has, in any case, is a 409 `name_taken` naming that step type.
    */
@@ -229,7 +229,7 @@ export class WorkflowsService {
           if (Object.values(used).some((uses) => uses.length > 0)) {
             throw new ConflictException({
               code: 'in_use',
-              message: `${current.name} is used by a workflow, a chain or an option, so it can't be turned off`,
+              message: `${current.name} is used by a workflow, so it can't be turned off`,
               used_by: used,
             });
           }

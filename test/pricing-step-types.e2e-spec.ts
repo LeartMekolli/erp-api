@@ -122,6 +122,15 @@ describe('pricing: step types and the pricing profile', () => {
     expect(repriced.body).toMatchObject({ summary_group: 'making', priced: true });
   });
 
+  it('keeps a step type with a step price priced, naming only the step price', async () => {
+    const tenant = await freshTenant();
+    const { id } = (await tenant.owner.post('/pricing/step-types', casting).expect(201)).body as { id: string };
+    await tenant.owner.put(`/pricing/step-types/${id}/prices`, { failure_percent: '0', blocks: [{ kind: 'fixed', amount: '5' }] }).expect(200);
+
+    const refused = await tenant.owner.patch(`/pricing/step-types/${id}`, { summary_group: null }).expect(409);
+    expect((refused.body as { detail: string }).detail).toBe('Casting has a step price, so it stays priced');
+  });
+
   it('refuses a name another step type has on create and rename', async () => {
     const tenant = await freshTenant();
     const existing = (await tenant.owner.post('/pricing/step-types', casting).expect(201)).body as { id: string };

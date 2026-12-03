@@ -100,8 +100,7 @@ export class WorkflowsController {
     summary: 'Every step type a workflow step can be, by name, without pricing.',
     description:
       'For people who edit workflows; the pricing setup of each step type is under `/pricing/step-types`. ' +
-      '`used_by` says where each is used: the steps of the current version of each workflow (one entry per step), ' +
-      'categories and products whose chain has it, and option values whose effect adds or removes it. ' +
+      '`used_by` says where each is used: the steps of the current version of each workflow (one entry per step). ' +
       'Turned-off step types are left out unless `include_inactive=true`.',
     query: listStepTypesQuerySchema,
     response: z.strictObject({ data: z.array(workflowStepTypeListItemSchema) }),
@@ -132,7 +131,7 @@ export class WorkflowsController {
   @ApiDoc({
     summary: 'Create a step type from inside a workflow, by name only.',
     description:
-      'The key is made from the name, the step type goes after the last one in chain order, and it starts not ' +
+      'The key is made from the name, the step type goes after the last one in position order, and it starts not ' +
       'priced: Pricing gives it a summary group and a price later. A name a step type already has, in any case, ' +
       'is a 409 `name_taken` with that `step_type`, to use instead.',
     body: createWorkflowStepTypeSchema,
@@ -153,9 +152,9 @@ export class WorkflowsController {
     description:
       "Renaming changes only the list's name, not the name each workflow gives its step. A name another step type has, " +
       'in any case, is a 409 `name_taken` with that `step_type`; the same step type may change its own case. ' +
-      'Turning a step type off (`active: false`) is a 409 `in_use` with `used_by` while the current version of a workflow, ' +
-      'a category or product chain or an option effect uses it. A turned-off step type can not be added to workflow steps, ' +
-      'chains, effects or partner capabilities; a partner keeps a capability it has.',
+      'Turning a step type off (`active: false`) is a 409 `in_use` with `used_by` while the current version of a ' +
+      'workflow uses it. A turned-off step type can not be added to workflow steps or partner capabilities; ' +
+      'a partner keeps a capability it has.',
     body: updateWorkflowStepTypeSchema,
     response: workflowStepTypeSchema,
     errors: [

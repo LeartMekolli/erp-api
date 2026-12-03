@@ -12,15 +12,15 @@ export const stepTypeResponseSchema = z.strictObject({
   id: z.uuid(),
   key: z.string(),
   name: z.string(),
-  /** Orders the steps of a chain, lowest first. */
+  /** Orders the step types on the list, lowest first. */
   position: z.number().int(),
   /** Where the step's cost shows in the customer summary; null for a step nobody prices, such as final QC. */
   summary_group: z.enum(SUMMARY_GROUPS).nullable(),
-  /** False for a not-priced step: it can't be in a chain or have a price, and runs in every workflow it is part of. */
+  /** False for a not-priced step: it can't have a price, and runs in every workflow it is part of. */
   priced: z.boolean(),
   /**
    * A step type that is turned off can't be in workflow steps. A step can only be turned off once no current
-   * workflow version, chain or option effect has it; partner capabilities may keep it.
+   * workflow version has it; partner capabilities may keep it.
    */
   active: z.boolean(),
 });
@@ -47,30 +47,6 @@ export const pricingProfileResponseSchema = z.strictObject({
   quote_valid_hours: z.number().int(),
 });
 export type PricingProfileResponse = z.infer<typeof pricingProfileResponseSchema>;
-
-export const categoryChainResponseSchema = z.strictObject({
-  category_id: z.uuid(),
-  /** In chain order. */
-  steps: z.array(stepTypeResponseSchema),
-});
-export type CategoryChainResponse = z.infer<typeof categoryChainResponseSchema>;
-
-export const productChainResponseSchema = z.strictObject({
-  product_id: z.uuid(),
-  /** True when the product replaces its category's chain; `steps` is then the product's own. */
-  own_chain: z.boolean(),
-  steps: z.array(stepTypeResponseSchema),
-});
-export type ProductChainResponse = z.infer<typeof productChainResponseSchema>;
-
-export const stepEffectsResponseSchema = z.strictObject({
-  value_id: z.uuid(),
-  /** Steps choosing the value adds. */
-  add: z.array(stepTypeResponseSchema),
-  /** Steps choosing the value removes. */
-  remove: z.array(stepTypeResponseSchema),
-});
-export type StepEffectsResponse = z.infer<typeof stepEffectsResponseSchema>;
 
 export const stepPriceResponseSchema = z.strictObject({
   id: z.uuid(),

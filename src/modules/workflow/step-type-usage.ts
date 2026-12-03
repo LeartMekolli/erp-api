@@ -42,41 +42,14 @@ export async function currentWorkflowSteps(tx: Prisma.TransactionClient): Promis
 const useOf = (step: CurrentWorkflowStep): WorkflowUse => ({ workflow: step.workflow, step: { key: step.key, name: step.name } });
 
 /**
- * Where each step type (`ids`, or every one) is used: the steps of current workflow versions, the chains of
- * categories and of products with their own, and the option values whose effect adds or removes it.
+ * Where each step type (`ids`, or every one) is used: the steps of current workflow versions.
  * A fixed number of queries, however many step types.
  */
 export async function stepTypeUsage(tx: Prisma.TransactionClient, ids?: string[]): Promise<Map<string, StepTypeUsage>> {
   const stepTypeIds = ids ?? (await tx.stepType.findMany({ select: { id: true } })).map((row) => row.id);
-  const usage = new Map<string, StepTypeUsage>(
-    stepTypeIds.map((id) => [id, { workflows: [], products: [], categories: [], option_values: [] }]),
-  );
-  const where = { stepTypeId: { in: stepTypeIds } };
-  const steps = await currentWorkflowSteps(tx);
-  const categories = await tx.categoryStep.findMany({
-    where,
-    select: { stepTypeId: true, category: { select: { id: true, name: true } } },
-  });
-  const products = await tx.productStep.findMany({
-    where,
-    select: { stepTypeId: true, product: { select: { id: true, name: true } } },
-  });
-  const effects = await tx.optionStepEffect.findMany({
-    where,
-    select: { stepTypeId: true, value: { select: { id: true, name: true, group: { select: { id: true, name: true } } } } },
-  });
-
-  for (const step of steps) {
+  const usage = new Map<string, StepTypeUsage>(stepTypeIds.map((id) => [id, { workflows: [] }]));
+  for (const step of await currentWorkflowSteps(tx)) {
     usage.get(step.stepTypeId)?.workflows.push(useOf(step));
-  }
-  for (const row of [...categories].sort((a, b) => byName(a.category, b.category))) {
-    usage.get(row.stepTypeId)?.categories.push(row.category);
-  }
-  for (const row of [...products].sort((a, b) => byName(a.product, b.product))) {
-    usage.get(row.stepTypeId)?.products.push(row.product);
-  }
-  for (const row of [...effects].sort((a, b) => byName(a.value, b.value))) {
-    usage.get(row.stepTypeId)?.option_values.push({ id: row.value.id, name: row.value.name, option: row.value.group });
   }
   return usage;
 }

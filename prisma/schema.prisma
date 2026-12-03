@@ -50,10 +50,6 @@ model Tenant {
   assemblyParts   AssemblyPart[]
   stepTypes       StepType[]
   pricingProfile  PricingProfile?
-  categorySteps   CategoryStep[]
-  productChains   ProductChain[]
-  productSteps    ProductStep[]
-  optionStepEffects OptionStepEffect[]
   stepPrices      StepPrice[]
   marginOverrides MarginOverride[]
   discountTiers   DiscountTier[]
@@ -764,7 +760,6 @@ model OptionValue {
   ruleTargets OptionRuleTarget[]
   productDefaults ProductOptionGroup[]
   productOffers   ProductOptionValue[]
-  stepEffects     OptionStepEffect[]
   partnerOfferings PartnerOffering[]
   workflowStepOptions WorkflowStepOption[]
 
@@ -821,8 +816,7 @@ model Category {
   tenant   Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   workflow Workflow?      @relation(fields: [tenantId, workflowId], references: [tenantId, id], onDelete: NoAction)
   products Product[]
-  steps    CategoryStep[]
-  margin   MarginOverride?
+  margin  MarginOverride?
   minSizeSurcharges MinSizeSurcharge[]
 
   @@unique([tenantId, key])
@@ -863,12 +857,10 @@ model Product {
   material     Material?            @relation(fields: [tenantId, materialId], references: [tenantId, id], onDelete: NoAction)
   optionGroups ProductOptionGroup[]
   optionValues ProductOptionValue[]
-  chain        ProductChain?
-  quotes       Quote[]
+  quotes      Quote[]
   workOrderGroups WorkOrderGroup[]
   orderLines   OrderLine[]
   orderLineParts OrderLinePart[]
-  steps        ProductStep[]
   margin       MarginOverride?
   // An assembly's parts, and the assemblies a product is a part of (Orders spec, goal 6).
   parts        AssemblyPart[] @relation("AssemblyParts")
@@ -946,18 +938,15 @@ model StepType {
   tenantId     String   @default(dbgenerated("(current_setting('app.current_tenant_id'::text))::uuid")) @map("tenant_id") @db.Uuid
   key          String
   name         String
-  // Orders the steps of a chain.
+  // Orders the step types on the list.
   position     Int
-  // material | making | finishing; null for a step nobody prices (final QC, packing), never in a chain or priced.
+  // material | making | finishing; null for a step nobody prices (final QC, packing), never priced.
   summaryGroup String?  @map("summary_group")
   active       Boolean  @default(true)
   createdAt    DateTime @default(now()) @map("created_at")
 
   tenant        Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  categorySteps CategoryStep[]
-  productSteps  ProductStep[]
-  optionEffects OptionStepEffect[]
-  prices        StepPrice[]
+  prices       StepPrice[]
   workflowSteps WorkflowStep[]
   partnerCapabilities PartnerCapability[]
   partnerPrices PartnerStepPrice[]
@@ -982,70 +971,6 @@ model PricingProfile {
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
   @@map("pricing_profile")
-}
-
-// The usual chain of steps for a category's products (Pricing spec R4).
-model CategoryStep {
-  id         String @id @default(uuid(7)) @db.Uuid
-  tenantId   String @default(dbgenerated("(current_setting('app.current_tenant_id'::text))::uuid")) @map("tenant_id") @db.Uuid
-  categoryId String @map("category_id") @db.Uuid
-  stepTypeId String @map("step_type_id") @db.Uuid
-
-  tenant   Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  category Category @relation(fields: [tenantId, categoryId], references: [tenantId, id], onDelete: Cascade)
-  stepType StepType @relation(fields: [tenantId, stepTypeId], references: [tenantId, id], onDelete: Cascade)
-
-  @@unique([categoryId, stepTypeId])
-  @@index([tenantId])
-  @@map("category_step")
-}
-
-// Present when a product replaces its category's chain with its own (which may be empty).
-model ProductChain {
-  id        String @id @default(uuid(7)) @db.Uuid
-  tenantId  String @default(dbgenerated("(current_setting('app.current_tenant_id'::text))::uuid")) @map("tenant_id") @db.Uuid
-  productId String @unique @map("product_id") @db.Uuid
-
-  tenant  Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  product Product @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Cascade)
-
-  // One-to-one through the tenant-scoped key needs it unique; `product_id` alone stays unique for upserts.
-  @@unique([tenantId, productId])
-  @@index([tenantId])
-  @@map("product_chain")
-}
-
-model ProductStep {
-  id         String @id @default(uuid(7)) @db.Uuid
-  tenantId   String @default(dbgenerated("(current_setting('app.current_tenant_id'::text))::uuid")) @map("tenant_id") @db.Uuid
-  productId  String @map("product_id") @db.Uuid
-  stepTypeId String @map("step_type_id") @db.Uuid
-
-  tenant   Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  product  Product  @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Cascade)
-  stepType StepType @relation(fields: [tenantId, stepTypeId], references: [tenantId, id], onDelete: Cascade)
-
-  @@unique([productId, stepTypeId])
-  @@index([tenantId])
-  @@map("product_step")
-}
-
-// Choosing the value adds or removes the step (the option effect on steps, Pricing spec R4).
-model OptionStepEffect {
-  id         String @id @default(uuid(7)) @db.Uuid
-  tenantId   String @default(dbgenerated("(current_setting('app.current_tenant_id'::text))::uuid")) @map("tenant_id") @db.Uuid
-  valueId    String @map("value_id") @db.Uuid
-  stepTypeId String @map("step_type_id") @db.Uuid
-  // add | remove
-  effect     String
-
-  tenant   Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  value    OptionValue @relation(fields: [tenantId, valueId], references: [tenantId, id], onDelete: Cascade)
-  stepType StepType    @relation(fields: [tenantId, stepTypeId], references: [tenantId, id], onDelete: Cascade)
-
-  @@unique([valueId, stepTypeId])
-  @@index([tenantId])
-  @@map("option_step_effect")
 }
 
 // What a step costs, from typed building blocks (Pricing spec, Q2). With a material, the price for
@@ -1193,13 +1118,13 @@ model Quote {
   parentQuoteId   String?  @map("parent_quote_id") @db.Uuid
   position        Int?
   // The workflow version the quote was priced on and the steps it priced, kept so the order runs
-  // those steps; null / empty for a quote made before this was kept.
-  workflowVersionId String? @map("workflow_version_id") @db.Uuid
+  // those steps.
+  workflowVersionId String @map("workflow_version_id") @db.Uuid
   stepIds         String[] @map("step_ids") @db.Uuid
   createdAt       DateTime @default(now()) @map("created_at")
 
   tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  workflowVersion WorkflowVersion? @relation(fields: [tenantId, workflowVersionId], references: [tenantId, id], onDelete: NoAction)
+  workflowVersion WorkflowVersion @relation(fields: [tenantId, workflowVersionId], references: [tenantId, id], onDelete: NoAction)
   // A quoted product is kept: a saved quote outlives changes to the catalog.
   product  Product   @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: NoAction)
   parent   Quote?    @relation("QuoteParts", fields: [tenantId, parentQuoteId], references: [tenantId, id], onDelete: Cascade)
@@ -1429,8 +1354,6 @@ model WorkOrderGroup {
   // Higher first in the work queue: its customer's band in force when that band is first in line, else 0
   // (Customers 2 spec, goal 17). Kept by PriorityService.rerank.
   queueRank         Int      @default(0) @map("queue_rank")
-  // The step types the source priced, which decide the priced steps on the path; null: every step runs.
-  chainStepTypeIds  Json?    @map("chain_step_type_ids")
   // The workflow steps the group runs, when stepIdsKnown; false means every `always` step (an empty
   // list can't say "unset": Prisma lists are never null).
   stepIds           String[] @map("step_ids") @db.Uuid

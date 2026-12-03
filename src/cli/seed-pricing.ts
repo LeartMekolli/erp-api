@@ -3,8 +3,9 @@ import type { Prisma } from '../generated/prisma/client';
 import { blocksSchema } from '../modules/pricing/blocks';
 import type { SummaryGroup } from '../modules/pricing/pricing-response';
 
-// Demo pricing for the demo catalog (`seed-catalog.ts`): the steps printed and cast parts go
-// through, what each costs, and the workspace's adjustments. Numbers are made up; amounts are in
+// Demo pricing for the demo catalog (`seed-catalog.ts`): the step types printed and cast parts go
+// through, what each costs, and the workspace's adjustments. Which steps a product runs is its workflow
+// (`seed-workflows.ts`). Numbers are made up; amounts are in
 // the workspace's currency.
 
 const STEP_TYPES: { key: string; name: string; position: number; group: SummaryGroup }[] = [
@@ -18,19 +19,6 @@ const STEP_TYPES: { key: string; name: string; position: number; group: SummaryG
   { key: 'cure', name: 'Cure', position: 20, group: 'making' },
   { key: 'finish', name: 'Finish', position: 40, group: 'finishing' },
   { key: 'assembly', name: 'Assembly', position: 70, group: 'finishing' },
-];
-
-const CHAINS: Record<string, string[]> = {
-  cast_metal: ['print_pattern', 'casting_tree', 'casting', 'polishing'],
-  printed_parts: ['print', 'cure', 'finish'],
-  // The parts are priced by their own chains; the set only adds putting them together.
-  assemblies: ['assembly'],
-};
-
-/** Option value key → steps it adds or removes. */
-const EFFECTS: { value: string; step: string; effect: 'add' | 'remove' }[] = [
-  { value: 'gold_plated', step: 'plating', effect: 'add' },
-  { value: 'raw', step: 'polishing', effect: 'remove' },
 ];
 
 const configuration = { configuration: true } as const;
@@ -132,7 +120,6 @@ const SPEEDS = [
 export interface PricingSeedCounts {
   stepTypes: number;
   stepPrices: number;
-  chains: number;
   tiers: number;
   groups: number;
   speeds: number;
@@ -140,10 +127,10 @@ export interface PricingSeedCounts {
 
 /**
  * Seeds the demo pricing into one workspace that already has the demo catalog. Idempotent: anything
- * that already exists (by key, by step and material, a category that has a chain) is left as it is.
+ * that already exists (by key, by step and material) is left as it is.
  */
 export async function seedPricing(prisma: PrismaService, tenantId: string): Promise<PricingSeedCounts> {
-  const created: PricingSeedCounts = { stepTypes: 0, stepPrices: 0, chains: 0, tiers: 0, groups: 0, speeds: 0 };
+  const created: PricingSeedCounts = { stepTypes: 0, stepPrices: 0,tiers: 0, groups: 0, speeds: 0 };
 
   await prisma.inTenant(tenantId, async (tx) => {
     const stepIds = new Map<string, string>();
@@ -176,23 +163,6 @@ export async function seedPricing(prisma: PrismaService, tenantId: string): Prom
         data: { stepTypeId, materialId: forMaterial, failurePercent: price.failure, blocks: blocks as Prisma.InputJsonValue },
       });
       created.stepPrices++;
-    }
-
-    for (const [categoryKey, steps] of Object.entries(CHAINS)) {
-      const category = await tx.category.findFirst({ where: { key: categoryKey }, include: { steps: true } });
-      if (!category || category.steps.length > 0) continue;
-      await tx.categoryStep.createMany({
-        data: steps.map((key) => ({ categoryId: category.id, stepTypeId: stepIds.get(key)! })),
-      });
-      created.chains++;
-    }
-
-    for (const effect of EFFECTS) {
-      const value = await tx.optionValue.findFirst({ where: { key: effect.value, group: { key: 'finish' } } });
-      if (!value) continue;
-      const stepTypeId = stepIds.get(effect.step)!;
-      if (await tx.optionStepEffect.findFirst({ where: { valueId: value.id, stepTypeId } })) continue;
-      await tx.optionStepEffect.create({ data: { valueId: value.id, stepTypeId, effect: effect.effect } });
     }
 
     if (!(await tx.pricingProfile.findFirst())) {

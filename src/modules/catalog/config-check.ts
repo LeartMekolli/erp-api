@@ -31,7 +31,7 @@ export type CheckResult =
   | {
       accepted: true;
       values: { group: string; value: string }[];
-      /** The chosen and defaulted value ids, for what they add to or remove from a step chain (Pricing). */
+      /** The chosen and defaulted value ids, for the run rules of workflow steps (Pricing). */
       valueIds: string[];
       materialId: string;
       scale: Prisma.Decimal;

@@ -158,17 +158,14 @@ export const quoteResponseSchema = z.strictObject({
   /** The workshop the customer picked, and what it is paid for the job; null at the workspace's own prices. */
   partner: z.strictObject({ id: z.uuid(), cost: z.string() }).nullable(),
   /**
-   * The workflow version the quote was priced on and the steps that applied, in workflow order;
-   * null for a quote saved before quotes recorded their version.
+   * The workflow version the quote was priced on and the steps that applied, in workflow order.
    */
-  workflow: z
-    .strictObject({
-      id: z.uuid(),
-      name: z.string(),
-      version: z.number().int(),
-      steps: z.array(z.strictObject({ key: z.string(), name: z.string() })),
-    })
-    .nullable(),
+  workflow: z.strictObject({
+    id: z.uuid(),
+    name: z.string(),
+    version: z.number().int(),
+    steps: z.array(z.strictObject({ key: z.string(), name: z.string() })),
+  }),
   inputs: quoteInputsSchema,
   /** The configuration's material and every material a step names, as priced at quote time. */
   materials: z.array(quoteMaterialSchema),

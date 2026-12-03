@@ -381,11 +381,6 @@ export class WorkOrdersService {
       );
     }
 
-    // Until the reset in Task 7, a local database may hold quotes from before they kept their version.
-    if (!quote.workflowVersionId) {
-      throw new ConflictException('Quote again to start production: this quote predates workflow versions on quotes');
-    }
-
     const inputs = quote.inputs as { file_version_id: string | null };
     const group = await this.start(tx, {
       workflowVersionId: quote.workflowVersionId,
@@ -426,8 +421,6 @@ export class WorkOrdersService {
         quantity: input.quantity,
         stepIds: input.stepIds ?? [],
         stepIdsKnown: input.stepIds !== null,
-        // Dropped in Task 7; the steps replace it.
-        chainStepTypeIds: Prisma.DbNull,
         parentGroupId: input.parentGroupId ?? null,
         createdByUserId: input.createdByUserId,
       },
