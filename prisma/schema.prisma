@@ -1299,7 +1299,7 @@ model WorkflowStep {
   config           Json
   sopFileVersionId String?  @map("sop_file_version_id") @db.Uuid
   expectedMinutes  Decimal? @map("expected_minutes") @db.Decimal(9, 2)
-  // always | options: the step runs on every piece, or only when one of `options` is chosen.
+  // always | when_chosen | unless_chosen: the step runs on every piece, only when one of `options` is chosen, or unless one is.
   runs             String   @default("always")
 
   options        WorkflowStepOption[]
@@ -1319,7 +1319,7 @@ model WorkflowStep {
   @@map("workflow_step")
 }
 
-// An option value that makes a step with `runs = options` run.
+// An option value named by a step's run rule (`runs = when_chosen` or `unless_chosen`).
 model WorkflowStepOption {
   id            String @id @default(uuid(7)) @db.Uuid
   tenantId      String @default(dbgenerated("(current_setting('app.current_tenant_id'::text))::uuid")) @map("tenant_id") @db.Uuid
