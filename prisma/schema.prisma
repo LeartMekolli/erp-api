@@ -67,6 +67,7 @@ model Tenant {
   workflows       Workflow[]
   workflowVersions WorkflowVersion[]
   workflowSteps   WorkflowStep[]
+  workflowStepOptions WorkflowStepOption[]
   workOrderGroups WorkOrderGroup[]
   workOrders      WorkOrder[]
   transitions     Transition[]
@@ -765,6 +766,7 @@ model OptionValue {
   productOffers   ProductOptionValue[]
   stepEffects     OptionStepEffect[]
   partnerOfferings PartnerOffering[]
+  workflowStepOptions WorkflowStepOption[]
 
   @@unique([groupId, key])
   @@unique([tenantId, id])
@@ -1190,9 +1192,14 @@ model Quote {
   // (Orders spec, goal 6). Only the assembly's quote is listed, read by customers and ordered.
   parentQuoteId   String?  @map("parent_quote_id") @db.Uuid
   position        Int?
+  // The workflow version the quote was priced on and the steps it priced, kept so the order runs
+  // those steps; null / empty for a quote made before this was kept.
+  workflowVersionId String? @map("workflow_version_id") @db.Uuid
+  stepIds         String[] @map("step_ids") @db.Uuid
   createdAt       DateTime @default(now()) @map("created_at")
 
   tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  workflowVersion WorkflowVersion? @relation(fields: [tenantId, workflowVersionId], references: [tenantId, id], onDelete: NoAction)
   // A quoted product is kept: a saved quote outlives changes to the catalog.
   product  Product   @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: NoAction)
   parent   Quote?    @relation("QuoteParts", fields: [tenantId, parentQuoteId], references: [tenantId, id], onDelete: Cascade)
@@ -1341,6 +1348,7 @@ model WorkflowVersion {
   steps      WorkflowStep[] @relation("VersionSteps")
   payoutStep WorkflowStep?  @relation("VersionPayoutStep", fields: [tenantId, payoutStepId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
   groups     WorkOrderGroup[]
+  quotes     Quote[]
 
   @@unique([tenantId, workflowId, number])
   @@unique([tenantId, id])
@@ -1366,7 +1374,10 @@ model WorkflowStep {
   config           Json
   sopFileVersionId String?  @map("sop_file_version_id") @db.Uuid
   expectedMinutes  Decimal? @map("expected_minutes") @db.Decimal(9, 2)
+  // always | options: the step runs on every piece, or only when one of `options` is chosen.
+  runs             String   @default("always")
 
+  options        WorkflowStepOption[]
   tenant         Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   version        WorkflowVersion @relation("VersionSteps", fields: [tenantId, versionId], references: [tenantId, id], onDelete: Cascade)
   payoutOf       WorkflowVersion[] @relation("VersionPayoutStep")
@@ -1381,6 +1392,22 @@ model WorkflowStep {
   @@unique([versionId, position])
   @@unique([tenantId, id])
   @@map("workflow_step")
+}
+
+// An option value that makes a step with `runs = options` run.
+model WorkflowStepOption {
+  id            String @id @default(uuid(7)) @db.Uuid
+  tenantId      String @default(dbgenerated("(current_setting('app.current_tenant_id'::text))::uuid")) @map("tenant_id") @db.Uuid
+  stepId        String @map("step_id") @db.Uuid
+  optionValueId String @map("option_value_id") @db.Uuid
+
+  tenant      Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  step        WorkflowStep @relation(fields: [tenantId, stepId], references: [tenantId, id], onDelete: Cascade)
+  optionValue OptionValue  @relation(fields: [tenantId, optionValueId], references: [tenantId, id], onDelete: NoAction)
+
+  @@unique([stepId, optionValueId])
+  @@index([tenantId])
+  @@map("workflow_step_option")
 }
 
 // The pieces started together from one source (a quote now, an order line later), all on one
@@ -1404,6 +1431,10 @@ model WorkOrderGroup {
   queueRank         Int      @default(0) @map("queue_rank")
   // The step types the source priced, which decide the priced steps on the path; null: every step runs.
   chainStepTypeIds  Json?    @map("chain_step_type_ids")
+  // The workflow steps the group runs, when stepIdsKnown; false means every `always` step (an empty
+  // list can't say "unset": Prisma lists are never null).
+  stepIds           String[] @map("step_ids") @db.Uuid
+  stepIdsKnown      Boolean  @default(false) @map("step_ids_known")
   parentGroupId     String?  @map("parent_group_id") @db.Uuid
   // When the pieces are due: their order's promised date, or a remake's own promise (`groupPromise`); null for a
   // quote. Set when the group starts. Anything that later changes a promise must change it here too.
