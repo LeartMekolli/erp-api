@@ -10,6 +10,7 @@ import { workflowStepsSchema } from './workflow-config';
 import type { WorkflowStepsInput } from './workflow-config';
 import {
   categoryWorkflowResponseSchema,
+  pricingPermissionRequiredResponseSchema,
   productWorkflowResponseSchema,
   stepTypeInUseResponseSchema,
   stepTypeNameTakenResponseSchema,
@@ -198,7 +199,7 @@ export class WorkflowsController {
       'has saved since, nothing is saved and the answer is a 409 `version_changed` with `current_version`.',
     body: workflowStepsSchema,
     response: workflowVersionResponseSchema,
-    errors: [400, 404, { status: 409, schema: versionChangedResponseSchema }],
+    errors: [400, { status: 403, schema: pricingPermissionRequiredResponseSchema }, 404, { status: 409, schema: versionChangedResponseSchema }],
   })
   @RequirePermission('workflow.write')
   @Put('workflows/:id/steps')
@@ -229,7 +230,7 @@ export class WorkflowsController {
     summary: "Set the workflow a category's products go through.",
     body: assignWorkflowSchema,
     response: categoryWorkflowResponseSchema,
-    errors: [400, 404],
+    errors: [400, { status: 403, schema: pricingPermissionRequiredResponseSchema }, 404],
   })
   @RequirePermission('workflow.write')
   @Put('categories/:id/workflow')
@@ -259,7 +260,7 @@ export class WorkflowsController {
     summary: "Give a product its own workflow in place of its category's.",
     body: assignWorkflowSchema,
     response: productWorkflowResponseSchema,
-    errors: [400, 404],
+    errors: [400, { status: 403, schema: pricingPermissionRequiredResponseSchema }, 404],
   })
   @RequirePermission('workflow.write')
   @Put('products/:id/workflow')
@@ -273,7 +274,7 @@ export class WorkflowsController {
 
   @ApiDoc({
     summary: "Send a product back to its category's workflow.",
-    errors: [400, 404],
+    errors: [400, { status: 403, schema: pricingPermissionRequiredResponseSchema }, 404],
   })
   @RequirePermission('workflow.write')
   @Delete('products/:id/workflow')

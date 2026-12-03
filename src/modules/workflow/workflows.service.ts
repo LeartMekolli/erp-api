@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { z } from 'zod';
 import { PrismaService } from '../../database/prisma.service';
 import type { File as FileRow, FileVersion, Prisma, Workflow, WorkflowVersion } from '../../generated/prisma/client';
@@ -8,8 +8,10 @@ import type { TenantAuth } from '../identity/auth-context';
 import { conflictOnDuplicate, keySchema } from '../pricing/decimals';
 import { freeKeyFromName } from '../pricing/key-from-name';
 import { stepTypeKeyFor } from '../pricing/step-types.service';
+import { runnable } from './coverage';
 import type { WorkflowStepRow } from './coverage';
-import { toRunRule, toRunsColumn } from './applicable-steps';
+import { pricingChanges, toRunRule, toRunsColumn } from './applicable-steps';
+import type { RunnableStep } from './applicable-steps';
 import { payoutStepId } from './partner-steps';
 import type { DoneBy } from './partner-steps';
 import { assertStepTypeNameFree, toWorkflowStepType } from './step-type-names';
@@ -303,6 +305,21 @@ export class WorkflowsService {
       }
       await this.checkSkills(tx, input, doneBy, currentSteps);
 
+      // What customers are charged follows the priced steps, so changing them needs pricing.write; checked before anything is saved.
+      this.requirePricingWrite(
+        auth,
+        await this.runnableSteps(tx, id),
+        input.steps.map((step, position) => ({
+          id: step.key,
+          key: step.key,
+          stepTypeId: step.step_type_id,
+          priced: priced.has(step.step_type_id),
+          position,
+          doneBy: doneBy.get(step.key)!,
+          runs: step.runs.when === 'always' ? { when: 'always' } : { when: step.runs.when, optionValueIds: step.runs.option_value_ids },
+        })),
+      );
+
       const version = await tx.workflowVersion.create({
         data: { workflowId: id, number: (latest?.number ?? 0) + 1, createdByUserId: auth.userId },
       });
@@ -367,6 +384,7 @@ export class WorkflowsService {
         throw new NotFoundException('Category not found');
       }
       await this.find(tx, workflowId);
+      this.requirePricingWrite(auth, await this.runnableSteps(tx, category.workflowId), await this.runnableSteps(tx, workflowId));
       await tx.category.update({ where: { id: categoryId }, data: { workflowId } });
       await this.record(tx, auth, { type: 'category_workflow', id: categoryId }, { workflow_id: category.workflowId }, {
         workflow_id: workflowId,
@@ -383,6 +401,7 @@ export class WorkflowsService {
     return this.prisma.inTenant(auth.tenantId, async (tx) => {
       const before = await this.productView(tx, productId);
       await this.find(tx, workflowId);
+      this.requirePricingWrite(auth, await this.runnableSteps(tx, before.workflow?.id ?? null), await this.runnableSteps(tx, workflowId));
       await tx.product.update({ where: { id: productId }, data: { workflowId } });
       const after = await this.productView(tx, productId);
       await this.record(tx, auth, { type: 'product_workflow', id: productId }, before, after);
@@ -394,9 +413,40 @@ export class WorkflowsService {
   async clearProduct(auth: TenantAuth, productId: string): Promise<void> {
     await this.prisma.inTenant(auth.tenantId, async (tx) => {
       const before = await this.productView(tx, productId);
+      const owner = await tx.product.findUnique({ where: { id: productId }, select: { category: { select: { workflowId: true } } } });
+      this.requirePricingWrite(
+        auth,
+        await this.runnableSteps(tx, before.workflow?.id ?? null),
+        await this.runnableSteps(tx, owner?.category.workflowId ?? null),
+      );
       await tx.product.update({ where: { id: productId }, data: { workflowId: null } });
       await this.record(tx, auth, { type: 'product_workflow', id: productId }, before, await this.productView(tx, productId));
     });
+  }
+
+  /** The steps of a workflow's latest version as the run rules read them; none for no workflow or no version. */
+  private async runnableSteps(tx: Prisma.TransactionClient, workflowId: string | null): Promise<RunnableStep[]> {
+    if (workflowId === null) {
+      return [];
+    }
+    const latest = await tx.workflowVersion.findFirst({
+      where: { workflowId },
+      orderBy: { number: 'desc' },
+      include: { steps: { include: { stepType: true, options: { select: { optionValueId: true } } }, orderBy: { position: 'asc' } } },
+    });
+    return (latest?.steps ?? []).map(runnable);
+  }
+
+  /** A change to the priced steps changes what customers are charged: only for people who may change prices. */
+  private requirePricingWrite(auth: TenantAuth, before: RunnableStep[], after: RunnableStep[]): void {
+    const steps = pricingChanges(before, after);
+    if (steps.length > 0 && !auth.permissions.has('pricing.write')) {
+      throw new ForbiddenException({
+        code: 'pricing_permission_required',
+        message: 'Changing what customers are charged needs pricing.write',
+        steps,
+      });
+    }
   }
 
   private async productView(tx: Prisma.TransactionClient, productId: string): Promise<ProductWorkflowResponse> {

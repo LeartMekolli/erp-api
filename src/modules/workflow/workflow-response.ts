@@ -124,6 +124,17 @@ export const versionChangedResponseSchema = z.strictObject({
 });
 export type VersionChangedResponse = z.infer<typeof versionChangedResponseSchema>;
 
+/** A workflow or assignment change that changes what customers are charged, by someone without `pricing.write`. */
+export const pricingPermissionRequiredResponseSchema = z.strictObject({
+  type: z.string(),
+  title: z.string(),
+  status: z.literal(403),
+  detail: z.string(),
+  code: z.literal('pricing_permission_required'),
+  /** Keys of the priced steps whose pricing differs. */
+  steps: z.array(z.string()),
+});
+
 /** A step type as workflow editors see it: no position, summary group or prices. */
 export const workflowStepTypeSchema = z.strictObject({
   id: z.uuid(),
