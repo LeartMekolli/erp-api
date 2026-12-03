@@ -1,7 +1,7 @@
 import type { PrismaService } from '../database/prisma.service';
 import type { Prisma } from '../generated/prisma/client';
 import { toRunsColumn } from '../modules/workflow/applicable-steps';
-import { workflowStepsSchema } from '../modules/workflow/workflow-config';
+import { runRuleOf, workflowStepsSchema } from '../modules/workflow/workflow-config';
 import type { StepConfig } from '../modules/workflow/workflow-config';
 
 // Demo workflows for the demo catalog and pricing (`seed-catalog.ts`, `seed-pricing.ts`): the checked
@@ -250,7 +250,7 @@ export async function seedWorkflows(
             name: step.name,
             stepTypeId: step.step_type_id,
             priced: priced.has(step.step_type_id),
-            runs: toRunsColumn(step.runs.when === 'always' ? { when: 'always' } : { when: step.runs.when, optionValueIds: step.runs.option_value_ids }),
+            runs: toRunsColumn(runRuleOf(step.runs) ?? { when: 'always' }),
             doneBy: step.done_by ?? 'partner',
             config: config as Prisma.InputJsonValue,
             expectedMinutes: step.expected_minutes,
@@ -260,7 +260,7 @@ export async function seedWorkflows(
       const stepIds = new Map(stepRows.map((row) => [row.key, row.id]));
       await tx.workflowStepOption.createMany({
         data: steps.flatMap((step) =>
-          step.runs.when === 'always'
+          step.runs === undefined || step.runs.when === 'always'
             ? []
             : step.runs.option_value_ids.map((optionValueId) => ({ stepId: stepIds.get(step.key)!, optionValueId })),
         ),

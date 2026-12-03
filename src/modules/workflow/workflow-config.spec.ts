@@ -47,8 +47,9 @@ describe('workflow step configuration', () => {
       required_skill_id: null,
       sampling: null,
     });
-    // Left out, `done_by` is decided against the current version when the steps are saved.
+    // Left out, `done_by` and `runs` are decided against the current version when the steps are saved.
     expect(parsed.steps[0].done_by).toBeUndefined();
+    expect(parsed.steps[0].runs).toBeUndefined();
     expect(parsed.payout_step).toBeUndefined();
     expect(parsed.steps[1]).toMatchObject({ customer: { visible: true, name: 'Finishing' }, rework_targets: ['casting'] });
   });

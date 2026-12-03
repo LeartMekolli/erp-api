@@ -433,6 +433,22 @@ describe('workflow: workflows, versions and assignment', () => {
     expect(runsOf(second.body)).toBe('always');
   });
 
+  it('a step sent without its rule keeps the one it has', async () => {
+    const tenant = await freshTenant();
+    const ids = await setup(tenant);
+    const finish = await finishValues(tenant);
+    const path = `/workflow/workflows/${ids.workflowId}/steps`;
+    await tenant.owner.put(path, withPlating(ids, { when: 'chosen', option_value_ids: [finish.gold] })).expect(200);
+
+    // Sent again with no `runs` at all, as a client that doesn't edit rules would.
+    const resaved = await tenant.owner.put(path, castSteps(ids)).expect(200);
+    const plating = (resaved.body as { number: number; steps: { key: string; runs: unknown }[] }).steps.find((step) => step.key === 'plating')!;
+    expect((resaved.body as { number: number }).number).toBe(2);
+    expect(plating.runs).toEqual(
+      expect.objectContaining({ when: 'chosen', option_values: [expect.objectContaining({ id: finish.gold })] }),
+    );
+  });
+
   it('refuses unknown or foreign option values', async () => {
     const tenant = await freshTenant();
     const other = await freshTenant();

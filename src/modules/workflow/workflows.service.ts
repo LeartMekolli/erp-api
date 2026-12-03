@@ -11,11 +11,12 @@ import { stepTypeKeyFor } from '../pricing/step-types.service';
 import { runnable } from './coverage';
 import type { WorkflowStepRow } from './coverage';
 import { pricingChanges, toRunRule, toRunsColumn } from './applicable-steps';
-import type { RunnableStep } from './applicable-steps';
+import type { RunnableStep, RunRule } from './applicable-steps';
 import { payoutStepId } from './partner-steps';
 import type { DoneBy } from './partner-steps';
 import { assertStepTypeNameFree, toWorkflowStepType } from './step-type-names';
 import { inactiveStepTypes, stepTypeUsage } from './step-type-usage';
+import { runRuleOf } from './workflow-config';
 import type { StepConfig, WorkflowStepsInput } from './workflow-config';
 import type {
   CategoryWorkflowResponse,
@@ -281,7 +282,19 @@ export class WorkflowsService {
       const latest = await tx.workflowVersion.findFirst({
         where: { workflowId: id },
         orderBy: { number: 'desc' },
-        include: { steps: { select: { key: true, doneBy: true, config: true, stepTypeId: true, sopFileVersionId: true } } },
+        include: {
+          steps: {
+            select: {
+              key: true,
+              doneBy: true,
+              config: true,
+              stepTypeId: true,
+              sopFileVersionId: true,
+              runs: true,
+              options: { select: { optionValueId: true } },
+            },
+          },
+        },
       });
       const currentSteps = new Map((latest?.steps ?? []).map((step) => [step.key, step.config as StepConfig]));
       await this.checkReferences(tx, id, input, {
@@ -305,6 +318,14 @@ export class WorkflowsService {
       }
       await this.checkSkills(tx, input, doneBy, currentSteps);
 
+      // Likewise a step sent without `runs` keeps its rule; a new one runs always.
+      const rulesBefore = new Map(
+        (latest?.steps ?? []).map((step) => [step.key, toRunRule(step.runs, step.options.map((option) => option.optionValueId))]),
+      );
+      const runs = new Map<string, RunRule>(
+        input.steps.map((step) => [step.key, runRuleOf(step.runs) ?? rulesBefore.get(step.key) ?? { when: 'always' }]),
+      );
+
       // What customers are charged follows the priced steps, so changing them needs pricing.write; checked before anything is saved.
       this.requirePricingWrite(
         auth,
@@ -316,7 +337,7 @@ export class WorkflowsService {
           priced: priced.has(step.step_type_id),
           position,
           doneBy: doneBy.get(step.key)!,
-          runs: step.runs.when === 'always' ? { when: 'always' } : { when: step.runs.when, optionValueIds: step.runs.option_value_ids },
+          runs: runs.get(step.key)!,
         })),
       );
 
@@ -343,7 +364,7 @@ export class WorkflowsService {
             name: step.name,
             stepTypeId: step.step_type_id,
             priced: priced.has(step.step_type_id),
-            runs: toRunsColumn(step.runs.when === 'always' ? { when: 'always' } : { when: step.runs.when, optionValueIds: step.runs.option_value_ids }),
+            runs: toRunsColumn(runs.get(step.key)!),
             doneBy: doneBy.get(step.key)!,
             config: config as Prisma.InputJsonValue,
             sopFileVersionId: step.sop_file_version_id,
@@ -353,11 +374,10 @@ export class WorkflowsService {
       });
       const stepIds = new Map(stepRows.map((row) => [row.key, row.id]));
       await tx.workflowStepOption.createMany({
-        data: input.steps.flatMap((step) =>
-          step.runs.when === 'always'
-            ? []
-            : step.runs.option_value_ids.map((optionValueId) => ({ stepId: stepIds.get(step.key)!, optionValueId })),
-        ),
+        data: input.steps.flatMap((step) => {
+          const rule = runs.get(step.key)!;
+          return rule.when === 'always' ? [] : rule.optionValueIds.map((optionValueId) => ({ stepId: stepIds.get(step.key)!, optionValueId }));
+        }),
       });
       if (input.payout_step !== undefined) {
         // The schema has checked it names a partner step of these steps.
@@ -534,18 +554,19 @@ export class WorkflowsService {
     if (unfit.length > 0) {
       throw new BadRequestException({ message: unfit.map((error) => error.message).join('; '), errors: unfit });
     }
-    const optionValueIds = [...new Set(input.steps.flatMap((step) => (step.runs.when === 'always' ? [] : step.runs.option_value_ids)))];
+    // Only rules sent now: a rule kept from the current version names option values, which can't be deleted.
+    const sentValueIds = (step: WorkflowStepsInput['steps'][number]) =>
+      step.runs === undefined || step.runs.when === 'always' ? [] : step.runs.option_value_ids;
+    const optionValueIds = [...new Set(input.steps.flatMap(sentValueIds))];
     const found = new Set(
       (await tx.optionValue.findMany({ where: { id: { in: optionValueIds } }, select: { id: true } })).map((value) => value.id),
     );
     const unknown = input.steps.flatMap((step, stepAt) =>
-      step.runs.when === 'always'
-        ? []
-        : step.runs.option_value_ids.flatMap((valueId, valueAt) =>
-            found.has(valueId)
-              ? []
-              : [{ path: `steps.${stepAt}.runs.option_value_ids.${valueAt}`, message: `${step.name} runs on an option value that doesn't exist` }],
-          ),
+      sentValueIds(step).flatMap((valueId, valueAt) =>
+        found.has(valueId)
+          ? []
+          : [{ path: `steps.${stepAt}.runs.option_value_ids.${valueAt}`, message: `${step.name} runs on an option value that doesn't exist` }],
+      ),
     );
     if (unknown.length > 0) {
       throw new BadRequestException({ message: unknown.map((error) => error.message).join('; '), errors: unknown });
