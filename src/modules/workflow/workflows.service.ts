@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { z } from 'zod';
 import { PrismaService } from '../../database/prisma.service';
 import type { File as FileRow, FileVersion, Prisma, Workflow, WorkflowVersion } from '../../generated/prisma/client';
@@ -8,11 +8,15 @@ import type { TenantAuth } from '../identity/auth-context';
 import { conflictOnDuplicate, keySchema } from '../pricing/decimals';
 import { freeKeyFromName } from '../pricing/key-from-name';
 import { stepTypeKeyFor } from '../pricing/step-types.service';
+import { runnable } from './coverage';
 import type { WorkflowStepRow } from './coverage';
+import { pricingChanges, toRunRule, toRunsColumn } from './applicable-steps';
+import type { RunnableStep, RunRule } from './applicable-steps';
 import { payoutStepId } from './partner-steps';
 import type { DoneBy } from './partner-steps';
 import { assertStepTypeNameFree, toWorkflowStepType } from './step-type-names';
 import { inactiveStepTypes, stepTypeUsage } from './step-type-usage';
+import { runRuleOf } from './workflow-config';
 import type { StepConfig, WorkflowStepsInput } from './workflow-config';
 import type {
   CategoryWorkflowResponse,
@@ -44,7 +48,8 @@ export const updateWorkflowStepTypeSchema = z
   .refine((input) => input.name !== undefined || input.active !== undefined, { message: 'Send a name or active' });
 
 /** A step with its instructions file, as `versionInclude` reads it. */
-type StepWithSop = WorkflowStepRow & { sopFileVersion: (FileVersion & { file: FileRow }) | null };
+type StepOptionRow = Prisma.WorkflowStepOptionGetPayload<{ include: { optionValue: { include: { group: true } } } }>;
+type StepWithSop = WorkflowStepRow & { sopFileVersion: (FileVersion & { file: FileRow }) | null; options: StepOptionRow[] };
 type VersionRow = WorkflowVersion & { steps: StepWithSop[] };
 
 /** What `usageOf` needs of a workflow row. */
@@ -59,7 +64,7 @@ const usageInclude = {
 } as const satisfies Prisma.WorkflowInclude;
 type UsageRow = Prisma.WorkflowGetPayload<{ include: typeof usageInclude }>;
 
-/** Step types go after the last one in chain order, within what the pricing routes accept. */
+/** Step types go after the last one in position order, within what the pricing routes accept. */
 const STEP_POSITION_GAP = 10;
 const MAX_STEP_POSITION = 10_000;
 
@@ -181,7 +186,7 @@ export class WorkflowsService {
   }
 
   /**
-   * A step type made from inside a workflow: its key from the name, after the last step type in chain
+   * A step type made from inside a workflow: its key from the name, after the last step type in position
    * order, and not priced, so Pricing gives it a summary group and a price later. A name a step type
    * already has, in any case, is a 409 `name_taken` naming that step type.
    */
@@ -225,7 +230,7 @@ export class WorkflowsService {
           if (Object.values(used).some((uses) => uses.length > 0)) {
             throw new ConflictException({
               code: 'in_use',
-              message: `${current.name} is used by a workflow, a chain or an option, so it can't be turned off`,
+              message: `${current.name} is used by a workflow, so it can't be turned off`,
               used_by: used,
             });
           }
@@ -277,7 +282,19 @@ export class WorkflowsService {
       const latest = await tx.workflowVersion.findFirst({
         where: { workflowId: id },
         orderBy: { number: 'desc' },
-        include: { steps: { select: { key: true, doneBy: true, config: true, stepTypeId: true, sopFileVersionId: true } } },
+        include: {
+          steps: {
+            select: {
+              key: true,
+              doneBy: true,
+              config: true,
+              stepTypeId: true,
+              sopFileVersionId: true,
+              runs: true,
+              options: { select: { optionValueId: true } },
+            },
+          },
+        },
       });
       const currentSteps = new Map((latest?.steps ?? []).map((step) => [step.key, step.config as StepConfig]));
       await this.checkReferences(tx, id, input, {
@@ -301,10 +318,34 @@ export class WorkflowsService {
       }
       await this.checkSkills(tx, input, doneBy, currentSteps);
 
+      // Likewise a step sent without `runs` keeps its rule; a new one runs always.
+      const rulesBefore = new Map(
+        (latest?.steps ?? []).map((step) => [step.key, toRunRule(step.runs, step.options.map((option) => option.optionValueId))]),
+      );
+      const runs = new Map<string, RunRule>(
+        input.steps.map((step) => [step.key, runRuleOf(step.runs) ?? rulesBefore.get(step.key) ?? { when: 'always' }]),
+      );
+
+      // What customers are charged follows the priced steps, so changing them needs pricing.write; checked before anything is saved.
+      this.requirePricingWrite(
+        auth,
+        await this.runnableSteps(tx, id),
+        input.steps.map((step, position) => ({
+          id: step.key,
+          key: step.key,
+          stepTypeId: step.step_type_id,
+          priced: priced.has(step.step_type_id),
+          position,
+          doneBy: doneBy.get(step.key)!,
+          runs: runs.get(step.key)!,
+        })),
+      );
+
       const version = await tx.workflowVersion.create({
         data: { workflowId: id, number: (latest?.number ?? 0) + 1, createdByUserId: auth.userId },
       });
-      await tx.workflowStep.createMany({
+      const stepRows = await tx.workflowStep.createManyAndReturn({
+        select: { id: true, key: true },
         data: input.steps.map((step, position) => {
           const config: StepConfig = {
             checklist: step.checklist,
@@ -323,11 +364,19 @@ export class WorkflowsService {
             name: step.name,
             stepTypeId: step.step_type_id,
             priced: priced.has(step.step_type_id),
+            runs: toRunsColumn(runs.get(step.key)!),
             doneBy: doneBy.get(step.key)!,
             config: config as Prisma.InputJsonValue,
             sopFileVersionId: step.sop_file_version_id,
             expectedMinutes: step.expected_minutes,
           };
+        }),
+      });
+      const stepIds = new Map(stepRows.map((row) => [row.key, row.id]));
+      await tx.workflowStepOption.createMany({
+        data: input.steps.flatMap((step) => {
+          const rule = runs.get(step.key)!;
+          return rule.when === 'always' ? [] : rule.optionValueIds.map((optionValueId) => ({ stepId: stepIds.get(step.key)!, optionValueId }));
         }),
       });
       if (input.payout_step !== undefined) {
@@ -350,11 +399,15 @@ export class WorkflowsService {
 
   async setCategory(auth: TenantAuth, categoryId: string, workflowId: string): Promise<CategoryWorkflowResponse> {
     return this.prisma.inTenant(auth.tenantId, async (tx) => {
+      // Locked so the workflow it moves off is still the one checked, whoever assigns at the same time.
+      await tx.$queryRaw`SELECT id FROM category WHERE id = ${categoryId}::uuid FOR UPDATE`;
       const category = await tx.category.findUnique({ where: { id: categoryId }, select: { workflowId: true } });
       if (!category) {
         throw new NotFoundException('Category not found');
       }
       await this.find(tx, workflowId);
+      await this.lockWorkflows(tx, [category.workflowId, workflowId]);
+      this.requirePricingWrite(auth, await this.runnableSteps(tx, category.workflowId), await this.runnableSteps(tx, workflowId));
       await tx.category.update({ where: { id: categoryId }, data: { workflowId } });
       await this.record(tx, auth, { type: 'category_workflow', id: categoryId }, { workflow_id: category.workflowId }, {
         workflow_id: workflowId,
@@ -369,8 +422,11 @@ export class WorkflowsService {
 
   async setProduct(auth: TenantAuth, productId: string, workflowId: string): Promise<ProductWorkflowResponse> {
     return this.prisma.inTenant(auth.tenantId, async (tx) => {
+      await this.lockProduct(tx, productId);
       const before = await this.productView(tx, productId);
       await this.find(tx, workflowId);
+      await this.lockWorkflows(tx, [before.workflow?.id ?? null, workflowId]);
+      this.requirePricingWrite(auth, await this.runnableSteps(tx, before.workflow?.id ?? null), await this.runnableSteps(tx, workflowId));
       await tx.product.update({ where: { id: productId }, data: { workflowId } });
       const after = await this.productView(tx, productId);
       await this.record(tx, auth, { type: 'product_workflow', id: productId }, before, after);
@@ -381,10 +437,65 @@ export class WorkflowsService {
   /** The product goes back to its category's workflow. */
   async clearProduct(auth: TenantAuth, productId: string): Promise<void> {
     await this.prisma.inTenant(auth.tenantId, async (tx) => {
+      await this.lockProduct(tx, productId);
       const before = await this.productView(tx, productId);
+      const owner = await tx.product.findUnique({ where: { id: productId }, select: { category: { select: { workflowId: true } } } });
+      await this.lockWorkflows(tx, [before.workflow?.id ?? null, owner?.category.workflowId ?? null]);
+      this.requirePricingWrite(
+        auth,
+        await this.runnableSteps(tx, before.workflow?.id ?? null),
+        await this.runnableSteps(tx, owner?.category.workflowId ?? null),
+      );
       await tx.product.update({ where: { id: productId }, data: { workflowId: null } });
       await this.record(tx, auth, { type: 'product_workflow', id: productId }, before, await this.productView(tx, productId));
     });
+  }
+
+  /**
+   * Locks a product, then its category, so its effective workflow (own, else the category's) can't
+   * change under an assignment's pricing check. Always product before category, as every caller does.
+   */
+  private async lockProduct(tx: Prisma.TransactionClient, productId: string): Promise<void> {
+    const rows = await tx.$queryRaw<{ category_id: string }[]>`SELECT category_id FROM product WHERE id = ${productId}::uuid FOR UPDATE`;
+    if (rows.length > 0) {
+      await tx.$queryRaw`SELECT id FROM category WHERE id = ${rows[0].category_id}::uuid FOR SHARE`;
+    }
+  }
+
+  /**
+   * Holds off new versions of the workflows an assignment compares until it commits: a step save
+   * takes the workflow FOR UPDATE (setSteps). Locked in id order so two assignments can't deadlock.
+   */
+  private async lockWorkflows(tx: Prisma.TransactionClient, workflowIds: (string | null)[]): Promise<void> {
+    const ids = [...new Set(workflowIds.filter((id): id is string => id !== null))].sort();
+    for (const id of ids) {
+      await tx.$queryRaw`SELECT id FROM workflow WHERE id = ${id}::uuid FOR SHARE`;
+    }
+  }
+
+  /** The steps of a workflow's latest version as the run rules read them; none for no workflow or no version. */
+  private async runnableSteps(tx: Prisma.TransactionClient, workflowId: string | null): Promise<RunnableStep[]> {
+    if (workflowId === null) {
+      return [];
+    }
+    const latest = await tx.workflowVersion.findFirst({
+      where: { workflowId },
+      orderBy: { number: 'desc' },
+      include: { steps: { include: { stepType: true, options: { select: { optionValueId: true } } }, orderBy: { position: 'asc' } } },
+    });
+    return (latest?.steps ?? []).map(runnable);
+  }
+
+  /** A change to the priced steps changes what customers are charged: only for people who may change prices. */
+  private requirePricingWrite(auth: TenantAuth, before: RunnableStep[], after: RunnableStep[]): void {
+    const steps = pricingChanges(before, after);
+    if (steps.length > 0 && !auth.permissions.has('pricing.write')) {
+      throw new ForbiddenException({
+        code: 'pricing_permission_required',
+        message: 'Changing what customers are charged needs pricing.write',
+        steps,
+      });
+    }
   }
 
   private async productView(tx: Prisma.TransactionClient, productId: string): Promise<ProductWorkflowResponse> {
@@ -472,6 +583,23 @@ export class WorkflowsService {
     if (unfit.length > 0) {
       throw new BadRequestException({ message: unfit.map((error) => error.message).join('; '), errors: unfit });
     }
+    // Only rules sent now: a rule kept from the current version names option values, which can't be deleted.
+    const sentValueIds = (step: WorkflowStepsInput['steps'][number]) =>
+      step.runs === undefined || step.runs.when === 'always' ? [] : step.runs.option_value_ids;
+    const optionValueIds = [...new Set(input.steps.flatMap(sentValueIds))];
+    const found = new Set(
+      (await tx.optionValue.findMany({ where: { id: { in: optionValueIds } }, select: { id: true } })).map((value) => value.id),
+    );
+    const unknown = input.steps.flatMap((step, stepAt) =>
+      sentValueIds(step).flatMap((valueId, valueAt) =>
+        found.has(valueId)
+          ? []
+          : [{ path: `steps.${stepAt}.runs.option_value_ids.${valueAt}`, message: `${step.name} runs on an option value that doesn't exist` }],
+      ),
+    );
+    if (unknown.length > 0) {
+      throw new BadRequestException({ message: unknown.map((error) => error.message).join('; '), errors: unknown });
+    }
   }
 
   /**
@@ -551,8 +679,35 @@ export class WorkflowsService {
 }
 
 const versionInclude = {
-  steps: { include: { stepType: true, sopFileVersion: { include: { file: true } } }, orderBy: { position: 'asc' } },
+  steps: {
+    include: {
+      stepType: true,
+      sopFileVersion: { include: { file: true } },
+      options: { include: { optionValue: { include: { group: true } } } },
+    },
+    orderBy: { position: 'asc' },
+  },
 } as const;
+
+function toRuns(step: StepWithSop): WorkflowStepResponse['runs'] {
+  const rule = toRunRule(
+    step.runs,
+    step.options.map((option) => option.optionValueId),
+  );
+  if (rule.when === 'always') return { when: 'always' };
+  const values = step.options
+    .map((option) => option.optionValue)
+    .sort((a, b) => a.group.name.localeCompare(b.group.name) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  return {
+    when: rule.when,
+    option_values: values.map((value) => ({
+      id: value.id,
+      key: value.key,
+      name: value.name,
+      option: { id: value.group.id, key: value.group.key, name: value.group.name },
+    })),
+  };
+}
 
 function toSummary(row: UsageRow): WorkflowSummaryResponse {
   return { id: row.id, key: row.key, name: row.name, version: row.versions[0]?.number ?? null, ...usageOf(row) };
@@ -579,6 +734,7 @@ function toStep(
     key: step.key,
     name: step.name,
     step_type: { id: step.stepType.id, key: step.stepType.key, name: step.stepType.name, priced: step.priced },
+    runs: toRuns(step),
     checklist: config.checklist,
     defects: config.defects.map((defect) => ({
       defect_id: defect.defect_id,

@@ -30,9 +30,9 @@ export class StepTypesController {
   @ApiDoc({
     summary: 'Create a step type, a production operation the workspace prices.',
     description:
-      '`position` orders the steps of a chain; `summary_group` places the step in the customer summary. ' +
-      '`summary_group: null` makes a step nobody prices, such as final QC: it is never in a chain or priced, ' +
-      'and runs in every workflow that has it. ' +
+      '`position` orders the step types on the list; `summary_group` places the step in the customer summary. ' +
+      '`summary_group: null` makes a step nobody prices, such as final QC: it is never priced; ' +
+      "whether it runs is up to each workflow step's run rule. " +
       'Without `key`, one is made from the name, numbered when taken (`casting`, then `casting_2`). ' +
       'A `key` sent that is already in use is a 409. ' +
       'A name another step type has, in any case, is a 409 `name_taken` with that `step_type`.',
@@ -50,7 +50,7 @@ export class StepTypesController {
   }
 
   @ApiDoc({
-    summary: 'Every step type, in chain order, with whether it has a default price and how many materials have their own.',
+    summary: 'Every step type, in position order, with whether it has a default price and how many materials have their own.',
     description:
       'A priced step with `has_default_price: false` refuses every quote through it, with `step_price_missing`, ' +
       'for a material without its own price. Turned-off step types are left out unless `include_inactive=true`.',
@@ -70,7 +70,10 @@ export class StepTypesController {
   @ApiDoc({
     summary: "Change a step type's name, position or summary group.",
     description:
-      'A step type in a chain, an option effect or a step price stays priced: `summary_group: null` is then a 409. ' +
+      'A step type with a step price stays priced: `summary_group: null` is then a 409. ' +
+      'Whether a step type is priced is saved with each workflow version, so pricing or unpricing one ' +
+      'reaches quotes only through workflow versions saved afterwards; re-saving such a workflow is then ' +
+      'a pricing change and needs `pricing.write`. ' +
       'A name another step type has, in any case, is a 409 `name_taken` with that `step_type`.',
     body: updateStepTypeSchema,
     response: stepTypeResponseSchema,

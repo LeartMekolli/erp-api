@@ -146,6 +146,27 @@ describe('claims: remakes', () => {
     expect(original.order).toEqual(claimed);
   });
 
+  it('a remake keeps the original version', async () => {
+    const w = await workspace();
+    const order = await w.delivered();
+    const originalId = order.lines[0].group_id;
+    // Version 2 adds a step; the remake must not pick it up.
+    await w.set.cast.workflow.setSteps([{ key: 'polishing_2', name: 'Polishing again', step_type_id: w.set.cast.steps.polishing }]);
+    const claim = await w.claim(order);
+
+    const remakeId = (await remake(w, claim, 'workspace')).remake!.group_id;
+    const [original, remade] = await prisma.inTenant(w.id, (tx) =>
+      Promise.all([originalId, remakeId].map((id) => tx.workOrderGroup.findUniqueOrThrow({ where: { id }, include: { workflowVersion: true } }))),
+    );
+    expect(original.workflowVersion.number).toBe(1);
+    expect(remade.workflowVersionId).toBe(original.workflowVersionId);
+    expect(remade.stepIds).toEqual(original.stepIds);
+    expect(remade.stepIdsKnown).toBe(true);
+    const keys = async (id: string) =>
+      ((await w.staff.get(`/workflow/groups/${id}`).expect(200)).body as { steps: { key: string }[] }).steps.map((step) => step.key);
+    expect(await keys(remakeId)).toEqual(await keys(originalId));
+  });
+
   it("hands a declined remake to another workshop and lowers the first one's owed (Review Focus 4)", async () => {
     const w = await workspace();
     const order = await w.delivered();

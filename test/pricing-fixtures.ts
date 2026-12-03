@@ -11,8 +11,8 @@ export interface StaffClient {
 
 /**
  * The walkthrough's cast part, priced: silver (fallback 0.85/g) or brass, finish raw/polished/gold plated
- * ("gold plated requires silver"), the cast-metal chain print pattern → casting tree → casting → polishing,
- * gold plated adds plating and raw removes polishing; margin 40 %, overhead 2, tier 10+ 5 %, speeds
+ * ("gold plated requires silver"), the cast-metal workflow print pattern → casting tree → casting → polishing,
+ * where gold plated runs plating and raw skips polishing (run rules); margin 40 %, overhead 2, tier 10+ 5 %, speeds
  * standard (default, 0 %) and rush (30 %), the trade group (−10 %), and the category's workflow
  * (`castWorkflow`). The design is the 10 mm cube.
  *
@@ -84,14 +84,6 @@ export async function pricedCastPart(
     polishing: await stepType('polishing', 40, 'finishing'),
     plating: await stepType('plating', 50, 'finishing'),
   };
-  await staff
-    .put(`/pricing/categories/${categoryId}/steps`, {
-      step_type_ids: [steps.printPattern, steps.castingTree, steps.casting, steps.polishing],
-    })
-    .expect(200);
-  await staff.put(`/pricing/option-values/${v.gold}/step-effects`, { add: [steps.plating], remove: [] }).expect(200);
-  await staff.put(`/pricing/option-values/${v.raw}/step-effects`, { add: [], remove: [steps.polishing] }).expect(200);
-
   const price = (stepId: string, blocks: object[]) =>
     staff.put(`/pricing/step-types/${stepId}/prices`, { failure_percent: '0', blocks }).expect(200);
   await price(steps.printPattern, [
@@ -116,8 +108,8 @@ export async function pricedCastPart(
   await staff.post('/pricing/delivery-speeds', { key: 'rush', name: 'Rush', surcharge_percent: '30' }).expect(201);
   const tradeGroupId = id(await staff.post('/pricing/customer-groups', { key: 'trade', name: 'Trade', percent: '-10' }).expect(201));
 
-  // Every product being quoted needs a workflow with each step it prices (Workflow/QC spec F13).
-  const workflow = await castWorkflow(staff, { steps, categoryId });
+  // The workflow is the step list: its priced steps and their run rules decide what a quote charges.
+  const workflow = await castWorkflow(staff, { steps, categoryId, options: { gold: v.gold, raw: v.raw } });
 
   const design = await measuredDesign(prisma, tenant.id, tenant.staffUserId);
   return { silver, brass, resin, v, steps, categoryId, productId, tradeGroupId, versionId: design.versionId, workflow };

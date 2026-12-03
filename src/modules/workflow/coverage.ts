@@ -1,9 +1,14 @@
 import type { Prisma, StepType, WorkflowStep } from '../../generated/prisma/client';
+import { toRunRule } from './applicable-steps';
+import type { RunnableStep } from './applicable-steps';
 
 // Which workflow a product goes through. Plain functions over a transaction, so Pricing can use
 // them without depending on the workflow module (as Catalog's visibility rule is shared).
 
 export type WorkflowStepRow = WorkflowStep & { stepType: StepType };
+
+/** A step with the option values its run rule names. */
+export type WorkflowStepWithOptions = WorkflowStepRow & { options: { optionValueId: string }[] };
 
 export interface ResolvedWorkflow {
   workflowId: string;
@@ -11,16 +16,23 @@ export interface ResolvedWorkflow {
   versionId: string;
   versionNumber: number;
   /** In position order. */
-  steps: WorkflowStepRow[];
+  steps: WorkflowStepWithOptions[];
 }
 
-/**
- * The chain's step types the workflow has no step of, in chain order (F13): a product can't be quoted,
- * and so can't be ordered, while priced work could be skipped in production.
- */
-export function missingStepTypes(steps: { stepTypeId: string }[], chainStepTypeIds: string[]): string[] {
-  const covered = new Set(steps.map((step) => step.stepTypeId));
-  return chainStepTypeIds.filter((id) => !covered.has(id));
+/** The step as the applicable-steps rules read it. */
+export function runnable(step: WorkflowStepWithOptions): RunnableStep {
+  return {
+    id: step.id,
+    key: step.key,
+    stepTypeId: step.stepTypeId,
+    priced: step.priced,
+    position: step.position,
+    doneBy: step.doneBy as 'partner' | 'workspace',
+    runs: toRunRule(
+      step.runs,
+      step.options.map((option) => option.optionValueId),
+    ),
+  };
 }
 
 /**
@@ -41,7 +53,7 @@ export async function resolveWorkflow(tx: Prisma.TransactionClient, productId: s
     orderBy: { number: 'desc' },
     include: {
       workflow: { select: { name: true } },
-      steps: { include: { stepType: true }, orderBy: { position: 'asc' } },
+      steps: { include: { stepType: true, options: { select: { optionValueId: true } } }, orderBy: { position: 'asc' } },
     },
   });
   if (!version) {

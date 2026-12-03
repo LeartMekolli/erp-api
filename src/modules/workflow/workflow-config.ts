@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { Prisma } from '../../generated/prisma/client';
 import { amountSchema, keySchema, positiveAmountSchema } from '../pricing/decimals';
+import type { RunRule } from './applicable-steps';
 import { DONE_BY } from './partner-steps';
 
 // What a workflow step is set up with (Workflow/QC spec, goal 3). Stored as the step's `config`,
@@ -68,10 +69,36 @@ const customerSchema = z
   ])
   .default({ visible: false });
 
+/**
+ * When a step runs: always, or only when (`chosen`) or unless (`not_chosen`) any of the option values is picked.
+ * Left out, a step keeps the rule it has now, and a new step runs always (WorkflowsService.setSteps).
+ */
+export const runsInputSchema = z
+  .discriminatedUnion('when', [
+    z.strictObject({ when: z.literal('always') }),
+    z.strictObject({
+      when: z.enum(['chosen', 'not_chosen']),
+      option_value_ids: z
+        .array(z.uuid())
+        .min(1)
+        .max(50)
+        .refine((ids) => new Set(ids).size === ids.length, 'an option value must not repeat'),
+    }),
+  ])
+  .optional();
+export type RunsInput = z.infer<typeof runsInputSchema>;
+
+/** The run rule a `runs` input asks for; undefined when it was left out. */
+export function runRuleOf(runs: RunsInput): RunRule | undefined {
+  if (runs === undefined) return undefined;
+  return runs.when === 'always' ? { when: 'always' } : { when: runs.when, optionValueIds: runs.option_value_ids };
+}
+
 export const workflowStepInputSchema = z.strictObject({
   key: keySchema,
   name: labelSchema,
   step_type_id: z.uuid(),
+  runs: runsInputSchema,
   checklist: z
     .array(checklistItemSchema)
     .max(50)

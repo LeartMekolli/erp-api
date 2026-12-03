@@ -281,7 +281,19 @@ describe('partners: price lists and what a job costs with a partner', () => {
         })),
       })
       .expect(200);
-    const withoutPolishing = await costFor(tenant.id, tenant.quoteId, tenant.castco);
+    // A quote keeps the version it was priced on, so the change shows on a new quote.
+    const requoted = await tenant.staff
+      .post('/pricing/quotes', {
+        product_id: tenant.cast.productId,
+        options: { material: 'silver_925', finish: 'polished' },
+        size: { scale: '1.5' },
+        file_version_id: tenant.cast.versionId,
+        quantity: 10,
+      })
+      .expect(201);
+    const requotedId = (requoted.body as { quote: { id: string } }).quote.id;
+    expect((await costFor(tenant.id, tenant.quoteId, tenant.castco)).cost?.toFixed(2)).toBe(raised.cost?.toFixed(2));
+    const withoutPolishing = await costFor(tenant.id, requotedId, tenant.castco);
     const partnerSteps = quote.breakdown.steps
       .filter((step) => step.key !== 'polishing')
       .reduce((sum, step) => sum.plus(step.cost), new Prisma.Decimal(0))

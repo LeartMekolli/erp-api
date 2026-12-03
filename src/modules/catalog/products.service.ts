@@ -10,7 +10,6 @@ import { Prisma } from '../../generated/prisma/client';
 import type { Category } from '../../generated/prisma/client';
 import { MEASURE_TYPES } from '../files/measurers';
 import type { MeasureType } from '../files/measurers';
-import { inactiveStepTypes } from '../workflow/step-type-usage';
 import { resolveScale } from './config-check';
 import type { Refusal } from './config-check';
 import { PRODUCT_KINDS, partSizeSchema } from './product-response';
@@ -395,8 +394,8 @@ export class ProductsService {
   /**
    * Saves a customer's quote as its own product (Customers spec, goals 7 and 12): a ready-made
    * product in the source's category with its sizing, option groups, offered values and defaults,
-   * the quote's design pinned, private to the customer and published to it. The source's own step
-   * chain and margin come along, so the product prices as the source did; it keeps no price of its
+   * the quote's design pinned, private to the customer and published to it. The source's own workflow
+   * and margin come along, so the product prices as the source did; it keeps no price of its
    * own, so every new quote uses current prices. Returns the new product's id.
    */
   async createPrivateFromQuote(
@@ -409,7 +408,7 @@ export class ProductsService {
     }
     const source = await tx.product.findUniqueOrThrow({
       where: { id: quote.productId },
-      include: { category: true, optionGroups: true, optionValues: true, chain: true, steps: true, margin: true },
+      include: { category: true, optionGroups: true, optionValues: true, margin: true },
     });
     const versionId = (quote.inputs as { file_version_id: string | null }).file_version_id;
     if (source.kind !== 'custom' || source.customerId !== null || !versionId) {
@@ -444,12 +443,6 @@ export class ProductsService {
     await tx.productOptionValue.createMany({
       data: source.optionValues.map((offer) => ({ productId: product.id, valueId: offer.valueId })),
     });
-    if (source.chain) {
-      await tx.productChain.create({ data: { productId: product.id } });
-      // Share-lock the step types so none is turned off while the copy takes them (a chain's steps are never off).
-      await inactiveStepTypes(tx, source.steps.map((step) => step.stepTypeId));
-      await tx.productStep.createMany({ data: source.steps.map((step) => ({ productId: product.id, stepTypeId: step.stepTypeId })) });
-    }
     if (source.margin) {
       await tx.marginOverride.create({ data: { productId: product.id, marginPercent: source.margin.marginPercent } });
     }

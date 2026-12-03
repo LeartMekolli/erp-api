@@ -2,16 +2,15 @@ import { Prisma } from '../../generated/prisma/client';
 import type { ScalableMeasure } from '../catalog/scaling';
 import { SEEDED_UNITS } from '../catalog/units';
 import type { Block } from './blocks';
-import type { ChainStep } from './chain';
 import { priceConfiguration, tierFor } from './engine';
-import type { Breakdown, EngineInput, EngineResult } from './engine';
+import type { Breakdown, EngineInput, EngineResult, PricedStep } from './engine';
 
 const D = (value: string) => new Prisma.Decimal(value);
-const step = (key: string, position: number, summaryGroup: ChainStep['summaryGroup'] = 'making'): ChainStep => ({
+/** `_position` is the step type's position, which no longer orders anything; the steps come in workflow order. */
+const step = (key: string, _position: number, summaryGroup: PricedStep['summaryGroup'] = 'making'): PricedStep => ({
   id: `st-${key}`,
   key,
   name: key,
-  position,
   summaryGroup,
 });
 const fixed = (amount: string): { failurePercent: Prisma.Decimal; blocks: Block[] } => ({
@@ -98,7 +97,7 @@ describe('priceConfiguration', () => {
     expect(breakdown.adjustments.map((line) => line.kind)).not.toContain('plan');
   });
 
-  it('adds up the steps in chain order', () => {
+  it('adds up the steps in the order given, the workflow order', () => {
     const breakdown = priced(
       priceConfiguration(
         input({
@@ -110,8 +109,8 @@ describe('priceConfiguration', () => {
       ),
     );
     expect(breakdown.steps.map((line) => [line.key, line.summaryGroup])).toEqual([
-      ['casting', 'making'],
       ['polishing', 'finishing'],
+      ['casting', 'making'],
     ]);
     expect(breakdown.costPerPiece.toFixed()).toBe('55');
   });

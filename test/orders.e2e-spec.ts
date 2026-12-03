@@ -434,6 +434,22 @@ describe('orders: placing an order', () => {
     expect(old.orderLine).toBeNull();
   });
 
+  it('an expired quote ordered after a new version starts on the new version', async () => {
+    const tenant = await freshTenant();
+    const lapsed = await tenant.staffQuote();
+    // Version 2 adds an always-run polishing step, which doesn't change the price.
+    await tenant.cast.workflow.setSteps([{ key: 'polishing_2', name: 'Polishing again', step_type_id: tenant.cast.steps.polishing }]);
+    await lapse(tenant, lapsed.id);
+
+    const placed = await order(tenant, [lapsed.id]).expect(201);
+    expect((placed.body as Order).lines[0].total).toBe(lapsed.total);
+    const groupId = (placed.body as Order).lines[0].group_id;
+    const group = await prisma.inTenant(tenant.id, (tx) =>
+      tx.workOrderGroup.findUniqueOrThrow({ where: { id: groupId }, include: { workflowVersion: true } }),
+    );
+    expect(group.workflowVersion.number).toBe(2);
+  });
+
   it('places a lapsed customer quote after its product was unpublished', async () => {
     const tenant = await freshTenant();
     const lapsed = await tenant.staffQuote();

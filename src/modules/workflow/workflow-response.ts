@@ -23,6 +23,21 @@ export const workflowStepResponseSchema = z.strictObject({
   name: z.string(),
   /** `priced` is as it was when this version was made: it decides the paths of pieces on this version. */
   step_type: z.strictObject({ id: z.uuid(), key: z.string(), name: z.string(), priced: z.boolean() }),
+  /** When the step runs: always, or only when (`chosen`) or unless (`not_chosen`) one of the option values is picked; by option name, then value name. */
+  runs: z.union([
+    z.strictObject({ when: z.literal('always') }),
+    z.strictObject({
+      when: z.enum(['chosen', 'not_chosen']),
+      option_values: z.array(
+        z.strictObject({
+          id: z.uuid(),
+          key: z.string(),
+          name: z.string(),
+          option: z.strictObject({ id: z.uuid(), key: z.string(), name: z.string() }),
+        }),
+      ),
+    }),
+  ]),
   checklist: z.array(checklistItemSchema),
   defects: z.array(
     z.strictObject({
@@ -109,16 +124,27 @@ export const versionChangedResponseSchema = z.strictObject({
 });
 export type VersionChangedResponse = z.infer<typeof versionChangedResponseSchema>;
 
+/** A workflow or assignment change that changes what customers are charged, by someone without `pricing.write`. */
+export const pricingPermissionRequiredResponseSchema = z.strictObject({
+  type: z.string(),
+  title: z.string(),
+  status: z.literal(403),
+  detail: z.string(),
+  code: z.literal('pricing_permission_required'),
+  /** Keys of the priced steps whose pricing differs. */
+  steps: z.array(z.string()),
+});
+
 /** A step type as workflow editors see it: no position, summary group or prices. */
 export const workflowStepTypeSchema = z.strictObject({
   id: z.uuid(),
   key: z.string(),
   name: z.string(),
-  /** False until Pricing gives it a summary group; a step nobody prices runs in every workflow that has it. */
+  /** False until Pricing gives it a summary group; whether a step runs is up to its run rule. */
   priced: z.boolean(),
   /**
    * A step type that is turned off can't be in workflow steps. A step can only be turned off once no current
-   * workflow version, chain or option effect has it; partner capabilities may keep it.
+   * workflow version has it; partner capabilities may keep it.
    */
   active: z.boolean(),
 });
@@ -136,12 +162,6 @@ export type WorkflowUse = z.infer<typeof workflowUseSchema>;
 /** Where a step type is used. Workflows count by their current version only; one entry per workflow step. */
 export const stepTypeUsageSchema = z.strictObject({
   workflows: z.array(workflowUseSchema),
-  /** Products with their own chain that has the step type. */
-  products: z.array(namedSchema),
-  /** Categories whose chain has the step type. */
-  categories: z.array(namedSchema),
-  /** Option values whose step effect adds or removes the step type; `option` is the value's option group. */
-  option_values: z.array(z.strictObject({ id: z.uuid(), name: z.string(), option: namedSchema })),
 });
 export type StepTypeUsage = z.infer<typeof stepTypeUsageSchema>;
 

@@ -40,9 +40,9 @@ describe('pricing demo seed', () => {
     createdTenants.push(tenant.id);
     await seedCatalog(prisma, tenant.id);
 
-    // 10 step types, a default price for each plus casting's own for gold, 3 category chains (the assembly's is one step).
-    expect(await seedPricing(prisma, tenant.id)).toEqual({ stepTypes: 10, stepPrices: 11, chains: 3, tiers: 2, groups: 3, speeds: 3 });
-    expect(await seedPricing(prisma, tenant.id)).toEqual({ stepTypes: 0, stepPrices: 0, chains: 0, tiers: 0, groups: 0, speeds: 0 });
+    // 10 step types, a default price for each plus casting's own for gold.
+    expect(await seedPricing(prisma, tenant.id)).toEqual({ stepTypes: 10, stepPrices: 11, tiers: 2, groups: 3, speeds: 3 });
+    expect(await seedPricing(prisma, tenant.id)).toEqual({ stepTypes: 0, stepPrices: 0, tiers: 0, groups: 0, speeds: 0 });
     // Each speed promises working days; a quote holds for 4 hours.
     const speeds = await prisma.inTenant(tenant.id, (tx) => tx.deliverySpeed.findMany({ orderBy: { key: 'asc' } }));
     expect(speeds.map((speed) => [speed.key, speed.workingDays])).toEqual([
@@ -60,11 +60,11 @@ describe('pricing demo seed', () => {
     const turnedOff = await prisma.inTenant(tenant.id, (tx) =>
       tx.stepType.findFirstOrThrow({
         where: { key: 'hand_engraving' },
-        include: { _count: { select: { workflowSteps: true, categorySteps: true, productSteps: true, optionEffects: true } } },
+        include: { _count: { select: { workflowSteps: true } } },
       }),
     );
     expect([turnedOff.name, turnedOff.active, turnedOff.summaryGroup]).toEqual(['Hand engraving', false, null]);
-    expect(turnedOff._count).toEqual({ workflowSteps: 0, categorySteps: 0, productSteps: 0, optionEffects: 0 });
+    expect(turnedOff._count).toEqual({ workflowSteps: 0 });
     const castingSop = await prisma.inTenant(tenant.id, (tx) =>
       tx.workflowStep.findFirstOrThrow({
         where: { version: { workflow: { key: 'cast_metal' } }, key: 'casting' },
@@ -122,7 +122,7 @@ describe('pricing demo seed', () => {
       file_version_id: design.versionId,
       quantity: 1,
     }).expect(201);
-    const castQuote = (cast.body as { quote: { id: string; unit_price: string } }).quote;
+    const castQuote = (cast.body as { quote: { id: string; unit_price: string; total: string } }).quote;
     expect(await steps(castQuote.id)).toEqual(['print_pattern', 'casting_tree', 'casting', 'polishing']);
 
     const plated = await quote({
@@ -134,7 +134,8 @@ describe('pricing demo seed', () => {
       delivery_speed: 'rush',
       customer_group: 'trade',
     }).expect(201);
-    expect(await steps((plated.body as { quote: { id: string } }).quote.id)).toContain('plating');
+    const platedQuote = (plated.body as { quote: { id: string; unit_price: string; total: string } }).quote;
+    expect(await steps(platedQuote.id)).toContain('plating');
 
     const gold = await quote({
       product_id: productId('custom_cast_part'),
@@ -142,7 +143,8 @@ describe('pricing demo seed', () => {
       file_version_id: design.versionId,
       quantity: 1,
     }).expect(201);
-    expect(await steps((gold.body as { quote: { id: string } }).quote.id)).toEqual(['print_pattern', 'casting_tree', 'casting']);
+    const goldQuote = (gold.body as { quote: { id: string; unit_price: string; total: string } }).quote;
+    expect(await steps(goldQuote.id)).toEqual(['print_pattern', 'casting_tree', 'casting']);
 
     const print = await quote({
       product_id: productId('custom_resin_print'),
@@ -150,6 +152,20 @@ describe('pricing demo seed', () => {
       file_version_id: design.versionId,
       quantity: 1,
     }).expect(201);
-    expect(await steps((print.body as { quote: { id: string } }).quote.id)).toEqual(['print', 'cure', 'finish']);
+    const printQuote = (print.body as { quote: { id: string; unit_price: string; total: string } }).quote;
+    expect(await steps(printQuote.id)).toEqual(['print', 'cure', 'finish']);
+
+    // Exact prices of the demo quotes, pinned so a pricing refactor can prove they don't change.
+    expect({
+      cast: [castQuote.unit_price, castQuote.total],
+      plated: [platedQuote.unit_price, platedQuote.total],
+      gold: [goldQuote.unit_price, goldQuote.total],
+      print: [printQuote.unit_price, printQuote.total],
+    }).toEqual({
+      cast: ['167.35', '167.35'],
+      plated: ['204.74', '204.74'],
+      gold: ['2533.72', '2533.72'],
+      print: ['10.85', '10.85'],
+    });
   });
 });

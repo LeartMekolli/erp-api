@@ -3,7 +3,6 @@ import type { ScalableMeasure } from '../catalog/scaling';
 import type { UnitDef } from '../catalog/units';
 import type { MeasureType } from '../files/measurers';
 import type { Block } from './blocks';
-import type { ChainStep } from './chain';
 import type { SummaryGroup } from './pricing-response';
 import { costStep } from './step-cost';
 import type { PricedMaterial, StepCost, StepRefusal } from './step-cost';
@@ -14,10 +13,18 @@ const CENTS = 2;
 const round = (value: Prisma.Decimal) => value.toDecimalPlaces(PLACES, Prisma.Decimal.ROUND_HALF_UP);
 const percentOf = (value: Prisma.Decimal, percent: Prisma.Decimal) => round(value.times(percent).dividedBy(100));
 
+/** A step type the quote charges. */
+export interface PricedStep {
+  id: string;
+  key: string;
+  name: string;
+  summaryGroup: SummaryGroup;
+}
+
 export interface EngineInput {
   quantity: number;
-  /** The configuration's chain, each step with its price (the material's own, else the step's default), or null. */
-  steps: { step: ChainStep; price: { failurePercent: Prisma.Decimal; blocks: Block[] } | null }[];
+  /** The charged step types in workflow order, each with its price (the material's own, else the step's default), or null. */
+  steps: { step: PricedStep; price: { failurePercent: Prisma.Decimal; blocks: Block[] } | null }[];
   /** The design's measures at the chosen size, in base units (mm, mm2, mm3, piece). */
   measures: ScalableMeasure[];
   units: UnitDef[];
@@ -82,13 +89,13 @@ export function tierFor(tiers: { minQuantity: number; percent: Prisma.Decimal }[
  */
 export function priceConfiguration(input: EngineInput): EngineResult {
   if (input.steps.length === 0) {
-    // Material is only charged through a step, so a chain without steps would price nothing but overhead.
-    return { accepted: false, reasons: [{ code: 'no_steps', message: 'No production steps are set for this product' }] };
+    // Material is only charged through a step, so no steps would price nothing but overhead.
+    return { accepted: false, reasons: [{ code: 'no_steps', message: 'No priced step applies to this configuration' }] };
   }
-  const chain = [...input.steps].sort((a, b) => a.step.position - b.step.position || a.step.key.localeCompare(b.step.key));
   const reasons: PricingRefusal[] = [];
   const steps: Breakdown['steps'] = [];
-  for (const { step, price } of chain) {
+  // The steps come in workflow order, and the breakdown keeps it.
+  for (const { step, price } of input.steps) {
     if (!price) {
       reasons.push({ code: 'step_price_missing', step: step.key, message: `Step ${step.key} has no price` });
       continue;

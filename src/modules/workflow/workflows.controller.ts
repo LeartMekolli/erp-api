@@ -10,6 +10,7 @@ import { workflowStepsSchema } from './workflow-config';
 import type { WorkflowStepsInput } from './workflow-config';
 import {
   categoryWorkflowResponseSchema,
+  pricingPermissionRequiredResponseSchema,
   productWorkflowResponseSchema,
   stepTypeInUseResponseSchema,
   stepTypeNameTakenResponseSchema,
@@ -99,8 +100,7 @@ export class WorkflowsController {
     summary: 'Every step type a workflow step can be, by name, without pricing.',
     description:
       'For people who edit workflows; the pricing setup of each step type is under `/pricing/step-types`. ' +
-      '`used_by` says where each is used: the steps of the current version of each workflow (one entry per step), ' +
-      'categories and products whose chain has it, and option values whose effect adds or removes it. ' +
+      '`used_by` says where each is used: the steps of the current version of each workflow (one entry per step). ' +
       'Turned-off step types are left out unless `include_inactive=true`.',
     query: listStepTypesQuerySchema,
     response: z.strictObject({ data: z.array(workflowStepTypeListItemSchema) }),
@@ -131,7 +131,7 @@ export class WorkflowsController {
   @ApiDoc({
     summary: 'Create a step type from inside a workflow, by name only.',
     description:
-      'The key is made from the name, the step type goes after the last one in chain order, and it starts not ' +
+      'The key is made from the name, the step type goes after the last one in position order, and it starts not ' +
       'priced: Pricing gives it a summary group and a price later. A name a step type already has, in any case, ' +
       'is a 409 `name_taken` with that `step_type`, to use instead.',
     body: createWorkflowStepTypeSchema,
@@ -152,9 +152,9 @@ export class WorkflowsController {
     description:
       "Renaming changes only the list's name, not the name each workflow gives its step. A name another step type has, " +
       'in any case, is a 409 `name_taken` with that `step_type`; the same step type may change its own case. ' +
-      'Turning a step type off (`active: false`) is a 409 `in_use` with `used_by` while the current version of a workflow, ' +
-      'a category or product chain or an option effect uses it. A turned-off step type can not be added to workflow steps, ' +
-      'chains, effects or partner capabilities; a partner keeps a capability it has.',
+      'Turning a step type off (`active: false`) is a 409 `in_use` with `used_by` while the current version of a ' +
+      'workflow uses it. A turned-off step type can not be added to workflow steps or partner capabilities; ' +
+      'a partner keeps a capability it has.',
     body: updateWorkflowStepTypeSchema,
     response: workflowStepTypeSchema,
     errors: [
@@ -195,10 +195,18 @@ export class WorkflowsController {
       'an archived skill is a 400 on its field when added to a step; a step that has it in the current version ' +
       'keeps it, so turning one off never makes a workflow impossible to save. ' +
       'Send `based_on_version`, the version the steps were edited from (null for none yet): when someone else ' +
-      'has saved since, nothing is saved and the answer is a 409 `version_changed` with `current_version`.',
+      'has saved since, nothing is saved and the answer is a 409 `version_changed` with `current_version`. ' +
+      '`runs` says when a step runs: `always`, or only when (`chosen`) or unless (`not_chosen`) any of its ' +
+      '`option_value_ids` is picked; a quote charges each priced step type once among the steps that run. ' +
+      'Left out, `runs` and `done_by` keep what the step has in the current version; a new step runs always ' +
+      "and is the partner's. An unknown option value is a 400 on `steps.N.runs.option_value_ids.M`. " +
+      'A save that changes what customers are charged (a priced step added, removed or retyped, or its rule ' +
+      'or `done_by` changed; on a first version, any priced step) also needs `pricing.write`, else nothing ' +
+      'is saved and the answer is a 403 `pricing_permission_required` naming the steps. Reordering, ' +
+      'checklists, QC and unpriced steps need only `workflow.write`.',
     body: workflowStepsSchema,
     response: workflowVersionResponseSchema,
-    errors: [400, 404, { status: 409, schema: versionChangedResponseSchema }],
+    errors: [400, { status: 403, schema: pricingPermissionRequiredResponseSchema }, 404, { status: 409, schema: versionChangedResponseSchema }],
   })
   @RequirePermission('workflow.write')
   @Put('workflows/:id/steps')
@@ -227,9 +235,13 @@ export class WorkflowsController {
 
   @ApiDoc({
     summary: "Set the workflow a category's products go through.",
+    description:
+      "When the new workflow's priced steps differ from the current one's, this changes what customers are " +
+      'charged and also needs `pricing.write`, else a 403 `pricing_permission_required` naming the steps. ' +
+      "Products with their own workflow aren't affected.",
     body: assignWorkflowSchema,
     response: categoryWorkflowResponseSchema,
-    errors: [400, 404],
+    errors: [400, { status: 403, schema: pricingPermissionRequiredResponseSchema }, 404],
   })
   @RequirePermission('workflow.write')
   @Put('categories/:id/workflow')
@@ -257,9 +269,12 @@ export class WorkflowsController {
 
   @ApiDoc({
     summary: "Give a product its own workflow in place of its category's.",
+    description:
+      "Compared with the workflow the product goes through now (its own, else its category's): when the " +
+      'priced steps differ, this also needs `pricing.write`, else a 403 `pricing_permission_required` naming the steps.',
     body: assignWorkflowSchema,
     response: productWorkflowResponseSchema,
-    errors: [400, 404],
+    errors: [400, { status: 403, schema: pricingPermissionRequiredResponseSchema }, 404],
   })
   @RequirePermission('workflow.write')
   @Put('products/:id/workflow')
@@ -273,7 +288,10 @@ export class WorkflowsController {
 
   @ApiDoc({
     summary: "Send a product back to its category's workflow.",
-    errors: [400, 404],
+    description:
+      "When the category's workflow prices different steps from the product's own, this also needs " +
+      '`pricing.write`, else a 403 `pricing_permission_required` naming the steps.',
+    errors: [400, { status: 403, schema: pricingPermissionRequiredResponseSchema }, 404],
   })
   @RequirePermission('workflow.write')
   @Delete('products/:id/workflow')

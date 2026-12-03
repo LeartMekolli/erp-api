@@ -162,6 +162,10 @@ describe('portal: customers request their own quotes', () => {
     const read = await w.anna.get(quotes(w.luna, `/${quote.id}`)).expect(200);
     expectDocumented(quoteSummaryResponseSchema, read.body);
     expect(read.body).toMatchObject({ id: quote.id, unit_price: '148.51' });
+    // The workflow is staff's: the customer's summary, created and read, has no trace of it.
+    expect(created.body).not.toHaveProperty('quote.workflow');
+    expect(read.body).not.toHaveProperty('workflow');
+    expect(JSON.stringify(read.body)).not.toMatch(/workflow|step/);
 
     // Staff see whose quote it is, and the group it got.
     expect((await w.staff.get(`/pricing/quotes/${quote.id}`).expect(200)).body).toMatchObject({
@@ -199,23 +203,18 @@ describe('portal: customers request their own quotes', () => {
     const combined = await refused(w.ben, w.luna, silverPolished(w, { options: { material: 'brass', finish: 'gold_plated' } }));
     expect(combined.body).toEqual({ accepted: false, reasons: [{ code: 'rule_requires', message: "These options can't be combined." }] });
 
-    // A step of the product's own chain without a price.
+    // A priced step of the workflow without a price.
     const engraving = (
       (await w.staff.post('/pricing/step-types', { key: 'engraving', name: 'Engraving', position: 60, summary_group: 'finishing' }).expect(201))
         .body as { id: string }
     ).id;
-    await w.staff.put(`/pricing/products/${w.setup.productId}/steps`, { step_type_ids: [w.setup.steps.casting, engraving] }).expect(200);
-
-    // The workflow has no engraving step yet: the same plain message, nothing about the workflow.
-    const notInWorkflow = await refused(w.ben, w.luna, silverPolished(w));
-    expect(notInWorkflow.body).toEqual({ accepted: false, reasons: [{ code: 'workflow_step_missing', message: CONTACT_US }] });
     await w.setup.workflow.setSteps([{ key: 'engraving', name: 'Engraving', step_type_id: engraving }]);
 
     const unpriced = await refused(w.ben, w.luna, silverPolished(w));
     expect(unpriced.body).toEqual({ accepted: false, reasons: [{ code: 'step_price_missing', message: CONTACT_US }] });
 
     // Review focus 4, on the raw body.
-    for (const response of [combined, notInWorkflow, unpriced]) {
+    for (const response of [combined, unpriced]) {
       expect(JSON.stringify(response.body)).not.toMatch(/casting|engraving|silver_925|gold_plated|rate|margin|minutes|rule_id|step"/);
     }
     expect(await quoteCount(w.tenantId)).toBe(0);

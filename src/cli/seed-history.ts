@@ -15,9 +15,9 @@ import type { QuotesService } from '../modules/pricing/quotes.service';
 import { SettingsService } from '../modules/settings/settings.service';
 import { nextMonthStart } from '../modules/reporting/range-buckets';
 import { addDays } from '../modules/reporting/week-metrics';
-import { pathFor } from '../modules/workflow/path';
+import { pathFor } from '../modules/workflow/applicable-steps';
 import type { StepConfig } from '../modules/workflow/workflow-config';
-import { chainOf, stepsForPath } from '../modules/workflow/work-orders.service';
+import { stepIdsOf, stepsForPath } from '../modules/workflow/work-orders.service';
 import { FALLBACK_ADDRESSES } from './seed-demo-orders';
 import { randomFrom } from './seed-random';
 
@@ -291,7 +291,7 @@ export async function seedHistory(deps: HistoryDeps, tenantId: string, now: Date
       const group = await tx.workOrderGroup.findUniqueOrThrow({ where: { id: groupId }, include: { workOrders: { orderBy: { number: 'asc' } } } });
       const steps = await tx.workflowStep.findMany({ where: { versionId: group.workflowVersionId }, include: { stepType: true }, orderBy: { position: 'asc' } });
       const byId = new Map(steps.map((step) => [step.id, step]));
-      const path = pathFor(stepsForPath(steps), chainOf(group)).map((id) => byId.get(id)!);
+      const path = pathFor(stepsForPath(steps), stepIdsOf(group)).map((id) => byId.get(id)!);
       const last = path.length - 1;
       // Spread over the first three working days after placing; a late order's last two steps wait three more.
       const plannedDay = (index: number) =>

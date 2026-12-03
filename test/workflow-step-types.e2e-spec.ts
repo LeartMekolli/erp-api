@@ -94,18 +94,6 @@ describe('workflow: renaming step types', () => {
     const polishing = await stepType('polishing', 'Polishing', 20);
     const packing = await stepType('packing', 'Packing', 30);
 
-    const categoryId = id(await tenant.owner.post('/catalog/categories', { key: 'cast_metal', name: 'Cast metal parts' }).expect(201));
-    const productId = id(
-      await tenant.owner
-        .post('/catalog/products', { category_id: categoryId, key: 'ring', name: 'Ring', kind: 'custom' })
-        .expect(201),
-    );
-    const groupId = id(await tenant.owner.post('/catalog/option-groups', { key: 'finish', name: 'Finish' }).expect(201));
-    const valueId = id(await tenant.owner.post(`/catalog/option-groups/${groupId}/values`, { key: 'gold', name: 'Gold plated' }).expect(201));
-    await tenant.owner.put(`/pricing/categories/${categoryId}/steps`, { step_type_ids: [casting] }).expect(200);
-    await tenant.owner.put(`/pricing/products/${productId}/steps`, { step_type_ids: [casting] }).expect(200);
-    await tenant.owner.put(`/pricing/option-values/${valueId}/step-effects`, { add: [casting], remove: [] }).expect(200);
-
     // "Cast parts" uses casting twice. A second workflow had polishing in version 1 and dropped it in version 2.
     const castParts = id(await tenant.owner.post('/workflow/workflows', { key: 'cast_parts', name: 'Cast parts' }).expect(201));
     await tenant.owner
@@ -135,41 +123,29 @@ describe('workflow: renaming step types', () => {
         { workflow: { id: castParts, name: 'Cast parts' }, step: { key: 'casting', name: 'Casting' } },
         { workflow: { id: castParts, name: 'Cast parts' }, step: { key: 'recast', name: 'Recast' } },
       ],
-      products: [{ id: productId, name: 'Ring' }],
-      categories: [{ id: categoryId, name: 'Cast metal parts' }],
-      option_values: [{ id: valueId, name: 'Gold plated', option: { id: groupId, name: 'Finish' } }],
     });
     // Old versions don't count.
-    expect(usedBy(polishing)).toEqual({ workflows: [], products: [], categories: [], option_values: [] });
+    expect(usedBy(polishing)).toEqual({ workflows: [] });
     expect(usedBy(packing)).toMatchObject({
       workflows: [{ workflow: { id: finishing, name: 'Finishing' }, step: { key: 'packing', name: 'Packing' } }],
     });
   });
 
-  /** Casting and polishing, a category and a product in it, and an option value; one workflow. */
+  /** Casting and polishing, and one workflow. */
   async function lineSetup(tenant: Awaited<ReturnType<typeof freshTenant>>) {
     const stepType = async (key: string, name: string, position: number) =>
       id(await tenant.owner.post('/pricing/step-types', { key, name, position, summary_group: 'making' }).expect(201));
     const casting = await stepType('casting', 'Casting', 10);
     const polishing = await stepType('polishing', 'Polishing', 20);
-    const categoryId = id(await tenant.owner.post('/catalog/categories', { key: 'cast_metal', name: 'Cast metal parts' }).expect(201));
-    const productId = id(
-      await tenant.owner
-        .post('/catalog/products', { category_id: categoryId, key: 'ring', name: 'Ring', kind: 'custom' })
-        .expect(201),
-    );
-    const groupId = id(await tenant.owner.post('/catalog/option-groups', { key: 'finish', name: 'Finish' }).expect(201));
-    const valueId = id(await tenant.owner.post(`/catalog/option-groups/${groupId}/values`, { key: 'gold', name: 'Gold plated' }).expect(201));
     const workflowId = id(await tenant.owner.post('/workflow/workflows', { key: 'cast_parts', name: 'Cast parts' }).expect(201));
-    return { casting, polishing, categoryId, productId, valueId, workflowId };
+    return { casting, polishing, workflowId };
   }
 
   it('turns a step off only once nothing current uses it', async () => {
     const tenant = await freshTenant();
-    const { casting, polishing, productId, workflowId } = await lineSetup(tenant);
+    const { casting, polishing, workflowId } = await lineSetup(tenant);
     const steps = `/workflow/workflows/${workflowId}/steps`;
     await tenant.owner.put(steps, { steps: [{ key: 'casting', name: 'Casting', step_type_id: casting }] }).expect(200);
-    await tenant.owner.put(`/pricing/products/${productId}/steps`, { step_type_ids: [casting] }).expect(200);
 
     const refused = await tenant.owner.patch(`/workflow/step-types/${casting}`, { active: false }).expect(409);
     expectDocumented(stepTypeInUseResponseSchema, refused.body);
@@ -177,15 +153,14 @@ describe('workflow: renaming step types', () => {
       code: 'in_use',
       used_by: {
         workflows: [{ workflow: { id: workflowId, name: 'Cast parts' }, step: { key: 'casting', name: 'Casting' } }],
-        products: [{ id: productId, name: 'Ring' }],
-        categories: [],
-        option_values: [],
       },
     });
+    // `used_by` names workflows only.
+    expect(Object.keys((refused.body as { used_by: object }).used_by)).toEqual(['workflows']);
+    expect(refused.body).toMatchObject({ detail: expect.stringContaining("is used by a workflow, so it can't be turned off") });
 
-    // A new version without casting and a cleared chain: nothing current uses it.
+    // A new version without casting: nothing current uses it.
     await tenant.owner.put(steps, { steps: [{ key: 'polishing', name: 'Polishing', step_type_id: polishing }] }).expect(200);
-    await tenant.owner.delete(`/pricing/products/${productId}/steps`).expect(204);
     const off = await tenant.owner.patch(`/workflow/step-types/${casting}`, { active: false }).expect(200);
     expectDocumented(workflowStepTypeSchema, off.body);
     expect(off.body).toMatchObject({ id: casting, active: false });
@@ -224,23 +199,7 @@ describe('workflow: renaming step types', () => {
           { workflow: { id: workflowId, name: 'Cast parts' }, step: { key: 'casting', name: 'Casting' } },
           { workflow: { id: workflowId, name: 'Cast parts' }, step: { key: 'recast', name: 'Recast' } },
         ],
-        products: [],
-        categories: [],
-        option_values: [],
       },
-    });
-  });
-
-  it('refuses turning a step off when only a category chain uses it', async () => {
-    const tenant = await freshTenant();
-    const { casting, categoryId } = await lineSetup(tenant);
-    await tenant.owner.put(`/pricing/categories/${categoryId}/steps`, { step_type_ids: [casting] }).expect(200);
-
-    const refused = await tenant.owner.patch(`/workflow/step-types/${casting}`, { active: false }).expect(409);
-    expectDocumented(stepTypeInUseResponseSchema, refused.body);
-    expect(refused.body).toMatchObject({
-      code: 'in_use',
-      used_by: { workflows: [], products: [], categories: [{ id: categoryId, name: 'Cast metal parts' }], option_values: [] },
     });
   });
 
@@ -274,7 +233,7 @@ describe('workflow: renaming step types', () => {
 
   it('refuses a turned-off step where it would be added', async () => {
     const tenant = await freshTenant();
-    const { casting, categoryId, valueId, workflowId } = await lineSetup(tenant);
+    const { casting, workflowId } = await lineSetup(tenant);
     await tenant.owner.patch(`/workflow/step-types/${casting}`, { active: false }).expect(200);
 
     const field = (response: request.Response) => (response.body as { errors: { path: string }[] }).errors.map((error) => error.path);
@@ -282,13 +241,5 @@ describe('workflow: renaming step types', () => {
       .put(`/workflow/workflows/${workflowId}/steps`, { steps: [{ key: 'casting', name: 'Casting', step_type_id: casting }] })
       .expect(400);
     expect(field(steps)).toEqual(['steps.0.step_type_id']);
-
-    const chain = await tenant.owner.put(`/pricing/categories/${categoryId}/steps`, { step_type_ids: [casting] }).expect(400);
-    expect(field(chain)).toEqual(['step_type_ids.0']);
-
-    const added = await tenant.owner.put(`/pricing/option-values/${valueId}/step-effects`, { add: [casting], remove: [] }).expect(400);
-    expect(field(added)).toEqual(['add.0']);
-    // Removing a step adds nothing, so a turned-off one may be named there.
-    await tenant.owner.put(`/pricing/option-values/${valueId}/step-effects`, { add: [], remove: [casting] }).expect(200);
   });
 });

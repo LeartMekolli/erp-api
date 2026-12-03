@@ -30,6 +30,7 @@ interface Staff {
   total: string;
   expired: boolean;
   materials: { key: string; unit_price: string; source: string }[];
+  workflow: { id: string; name: string; version: number; steps: { key: string; name: string }[] } | null;
   breakdown: {
     steps: { key: string; blocks: { kind: string; quantity?: string; unit?: string }[] }[];
     adjustments: { kind: string; percent: string; amount: string }[];
@@ -118,6 +119,20 @@ describe('pricing: saved quotes', () => {
     expectDocumented(quoteResponseSchema, staff.body);
     const view = staff.body as Staff;
     expect(view.breakdown.steps.map((step) => step.key)).toEqual(['print_pattern', 'casting_tree', 'casting', 'polishing']);
+    // The applicable steps of the workflow, priced or not, in workflow order: plating doesn't run for polished.
+    expect(view.workflow).toEqual({
+      id: setup.workflow.workflowId,
+      name: 'Cast rings',
+      version: 1,
+      steps: [
+        { key: 'print_pattern', name: 'Print pattern' },
+        { key: 'casting_tree', name: 'Casting tree' },
+        { key: 'casting', name: 'Casting' },
+        { key: 'polishing', name: 'Polishing' },
+        { key: 'final_qc', name: 'Final QC' },
+        { key: 'packing', name: 'Packing' },
+      ],
+    });
     const casting = view.breakdown.steps.find((step) => step.key === 'casting')!;
     expect(casting.blocks[0]).toMatchObject({ kind: 'material', quantity: '34.965', unit: 'g' });
     expect(view.materials.map((material) => [material.key, material.unit_price, material.source]).sort()).toEqual([
@@ -140,6 +155,71 @@ describe('pricing: saved quotes', () => {
 
     const list = await tenant.owner.get('/pricing/quotes').expect(200);
     expect((list.body as { data: { id: string }[] }).data.map((row) => row.id)).toEqual([twenty.id, one.id]);
+  });
+
+  it("prices the workflow's applicable priced steps, by the run rules", async () => {
+    const tenant = await freshTenant();
+    const setup = await walkthrough(tenant);
+    const viewOf = async (options: object) => {
+      const saved = await quote(tenant.owner, silverPolished(setup, { options }));
+      return (await tenant.owner.get(`/pricing/quotes/${saved.id}`).expect(200)).body as Staff;
+    };
+
+    const plated = await viewOf({ material: 'silver_925', finish: 'gold_plated' });
+    expect(plated.breakdown.steps.map((step) => step.key)).toEqual(['print_pattern', 'casting_tree', 'casting', 'polishing', 'plating']);
+    expect(plated.workflow!.steps.map((step) => step.key)).toEqual([
+      'print_pattern',
+      'casting_tree',
+      'casting',
+      'polishing',
+      'plating',
+      'final_qc',
+      'packing',
+    ]);
+
+    const raw = await viewOf({ material: 'silver_925', finish: 'raw' });
+    expect(raw.breakdown.steps.map((step) => step.key)).toEqual(['print_pattern', 'casting_tree', 'casting']);
+    expect(raw.workflow!.steps.map((step) => step.key)).toEqual(['print_pattern', 'casting_tree', 'casting', 'final_qc', 'packing']);
+  });
+
+  it('charges a step type once however many steps use it', async () => {
+    const tenant = await freshTenant();
+    const setup = await walkthrough(tenant);
+    const first = await quote(tenant.owner, silverPolished(setup));
+
+    // Version 2: a second polishing step, always run.
+    await setup.workflow.setSteps([{ key: 'polishing_2', name: 'Polishing again', step_type_id: setup.steps.polishing }]);
+    const second = await quote(tenant.owner, silverPolished(setup));
+
+    const view = async (summary: Summary) => (await tenant.owner.get(`/pricing/quotes/${summary.id}`).expect(200)).body as Staff;
+    const v2 = await view(second);
+    expect(v2.workflow!.version).toBe(2);
+    expect(v2.workflow!.steps.map((step) => step.key)).toContain('polishing_2');
+    expect(v2.breakdown.steps.map((step) => step.key)).toEqual(['print_pattern', 'casting_tree', 'casting', 'polishing']);
+    expect(second.unit_price).toBe(first.unit_price);
+    expect(second.total).toBe(first.total);
+  });
+
+  it('records the version and the steps the quote ran on, and keeps them when a later version is saved', async () => {
+    const tenant = await freshTenant();
+    const setup = await walkthrough(tenant);
+    const versionOne = await prisma.inTenant(tenant.id, (tx) =>
+      tx.workflowVersion.findFirstOrThrow({ where: { workflowId: setup.workflow.workflowId, number: 1 }, include: { steps: { orderBy: { position: 'asc' } } } }),
+    );
+    const saved = await quote(tenant.owner, silverPolished(setup));
+
+    const applicable = new Set(['print_pattern', 'casting_tree', 'casting', 'polishing', 'final_qc', 'packing']);
+    const row = await prisma.inTenant(tenant.id, (tx) => tx.quote.findUniqueOrThrow({ where: { id: saved.id } }));
+    expect(row.workflowVersionId).toBe(versionOne.id);
+    expect(row.stepIds).toEqual(versionOne.steps.filter((step) => applicable.has(step.key)).map((step) => step.id));
+
+    await setup.workflow.setSteps([{ key: 'polishing_2', name: 'Polishing again', step_type_id: setup.steps.polishing }]);
+    const later = await prisma.inTenant(tenant.id, (tx) => tx.quote.findUniqueOrThrow({ where: { id: saved.id } }));
+    expect(later.workflowVersionId).toBe(versionOne.id);
+    const fresh = await quote(tenant.owner, silverPolished(setup));
+    const freshRow = await prisma.inTenant(tenant.id, (tx) => tx.quote.findUniqueOrThrow({ where: { id: fresh.id } }));
+    expect(freshRow.workflowVersionId).not.toBe(versionOne.id);
+    expect(freshRow.stepIds).toHaveLength(row.stepIds.length + 1);
   });
 
   it('adds and removes steps by option, and applies the speed and group named', async () => {
@@ -165,7 +245,7 @@ describe('pricing: saved quotes', () => {
     expect(rush.lines.map((line) => line.label)).toEqual(['material', 'making', 'finishing', 'your_discount', 'delivery_speed']);
   });
 
-  it('refuses without saving: a refused configuration, a step without a price, a step conflict, a material without a price', async () => {
+  it('refuses without saving: a refused configuration, a priced step with no price, a material without a price', async () => {
     const tenant = await freshTenant();
     const setup = await walkthrough(tenant);
     const refused = async (body: object): Promise<Refused> => {
@@ -177,27 +257,15 @@ describe('pricing: saved quotes', () => {
     const brassGold = await refused(silverPolished(setup, { options: { material: 'brass', finish: 'gold_plated' } }));
     expect(brassGold.reasons.map((reason) => reason.code)).toEqual(['rule_requires']);
 
-    // A step of the product's own chain that has no price.
+    // A priced step type with no price, on a step of the workflow.
     const engraving = (
       (await tenant.owner.post('/pricing/step-types', { key: 'engraving', name: 'Engraving', position: 60, summary_group: 'finishing' }).expect(201))
         .body as { id: string }
     ).id;
-    await tenant.owner.put(`/pricing/products/${setup.productId}/steps`, { step_type_ids: [setup.steps.casting, engraving] }).expect(200);
-
-    // The product's workflow has no engraving step, so the quote can't be made.
-    const notInWorkflow = await refused(silverPolished(setup));
-    expect(notInWorkflow.reasons).toEqual([
-      { code: 'workflow_step_missing', step: 'engraving', message: 'Workflow Cast rings has no engraving step' },
-    ]);
     await setup.workflow.setSteps([{ key: 'engraving', name: 'Engraving', step_type_id: engraving }]);
 
     const unpriced = await refused(silverPolished(setup));
     expect(unpriced.reasons).toEqual([{ code: 'step_price_missing', step: 'engraving', message: expect.stringContaining('engraving') }]);
-
-    // Silver now removes plating, which gold plating adds.
-    await tenant.owner.put(`/pricing/option-values/${setup.v.silver}/step-effects`, { add: [], remove: [setup.steps.plating] }).expect(200);
-    const conflict = await refused(silverPolished(setup, { options: { material: 'silver_925', finish: 'gold_plated' } }));
-    expect(conflict.reasons).toEqual([{ code: 'step_conflict', step: 'plating', message: expect.stringContaining('gold_plated') }]);
 
     // A step's own material priced in another currency has no usable price.
     const wax = (
@@ -225,7 +293,7 @@ describe('pricing: saved quotes', () => {
     expect(await quoteCount(tenant.id)).toBe(0);
   });
 
-  it('refuses a product with no workflow, and quotes it once its workflow has every step it prices', async () => {
+  it('refuses a product with no workflow, and quotes it once its workflow has priced steps', async () => {
     const tenant = await freshTenant();
     const setup = await walkthrough(tenant);
     // Its own workflow, which has no steps yet, replaces the category's.
@@ -240,7 +308,6 @@ describe('pricing: saved quotes', () => {
       { code: 'workflow_missing', message: 'Product Custom cast part has no workflow' },
     ]);
 
-    // Gold plating adds plating, which a workflow of only casting doesn't have.
     await tenant.owner
       .put(`/workflow/workflows/${empty}/steps`, {
         steps: [
@@ -251,25 +318,34 @@ describe('pricing: saved quotes', () => {
         ],
       })
       .expect(200);
-    const plated = await tenant.owner
-      .post('/pricing/quotes', silverPolished(setup, { options: { material: 'silver_925', finish: 'gold_plated' } }))
-      .expect(200);
-    expect((plated.body as Refused).reasons.map((reason) => [reason.code, reason.step])).toEqual([['workflow_step_missing', 'plating']]);
     expect(await quoteCount(tenant.id)).toBe(0);
 
-    // A polished part needs none of plating, final QC or packing, so this workflow covers it.
-    await quote(tenant.owner, silverPolished(setup));
+    // The workflow runs these four steps always, so a gold plated part is charged the same four.
+    const plated = await quote(tenant.owner, silverPolished(setup, { options: { material: 'silver_925', finish: 'gold_plated' } }));
+    const view = (await tenant.owner.get(`/pricing/quotes/${plated.id}`).expect(200)).body as Staff;
+    expect(view.breakdown.steps.map((step) => step.key)).toEqual(['print_pattern', 'casting_tree', 'casting', 'polishing']);
     expect(await quoteCount(tenant.id)).toBe(1);
   });
 
-  it('refuses a product whose chain has no steps, without saving', async () => {
+  it('refuses when no priced step of the workflow applies, without saving', async () => {
     const tenant = await freshTenant();
     const setup = await walkthrough(tenant);
-    await tenant.owner.put(`/pricing/products/${setup.productId}/steps`, { step_type_ids: [] }).expect(200);
+    // Its own workflow, whose only priced step runs for gold plating alone.
+    const goldOnly = (
+      (await tenant.owner.post('/workflow/workflows', { key: 'gold_only', name: 'Gold only' }).expect(201)).body as { id: string }
+    ).id;
+    await tenant.owner
+      .put(`/workflow/workflows/${goldOnly}/steps`, {
+        steps: [{ key: 'plating', name: 'Plating', step_type_id: setup.steps.plating, runs: { when: 'chosen', option_value_ids: [setup.v.gold] } }],
+      })
+      .expect(200);
+    await tenant.owner.put(`/workflow/products/${setup.productId}/workflow`, { workflow_id: goldOnly }).expect(200);
 
     const response = await tenant.owner.post('/pricing/quotes', silverPolished(setup)).expect(200);
     expectDocumented(quoteResultResponseSchema, response.body);
-    expect((response.body as Refused).reasons.map((reason) => reason.code)).toEqual(['no_steps']);
+    expect((response.body as Refused).reasons).toEqual([
+      { code: 'no_steps', message: 'No priced step of workflow Gold only applies to this configuration' },
+    ]);
     expect(await quoteCount(tenant.id)).toBe(0);
   });
 

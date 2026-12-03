@@ -336,7 +336,9 @@ describe('workflow: workflows, versions and assignment', () => {
     const twice = await Promise.all(['Gilding', 'gilding'].map((name) => editor.post('/workflow/step-types', { name })));
     expect(twice.map((response) => response.status).sort((a, b) => a - b)).toEqual([201, 409]);
 
-    // The new step can be used in the workflow at once.
+    // The new step can be used in the workflow at once. The workflow's priced steps are set by someone with
+    // pricing.write first: adding priced steps to an empty workflow changes what is charged.
+    await tenant.owner.put(`/workflow/workflows/${ids.workflowId}/steps`, castSteps(ids)).expect(200);
     const steps = [...castSteps(ids).steps, { key: 'engraving', name: 'Engraving', step_type_id: engraving }];
     await editor.post('/workflow/step-types', { name: '' }).expect(400);
     await http()
@@ -377,6 +379,97 @@ describe('workflow: workflows, versions and assignment', () => {
     );
     // Created, then two versions.
     expect(entries).toHaveLength(3);
+  });
+
+  /** A "Finish" option with raw and gold plated values. */
+  async function finishValues(tenant: Tenant) {
+    const group = id(await tenant.owner.post('/catalog/option-groups', { key: 'finish', name: 'Finish' }).expect(201));
+    const value = async (key: string, name: string) =>
+      id(await tenant.owner.post(`/catalog/option-groups/${group}/values`, { key, name }).expect(201));
+    return { group, raw: await value('raw', 'Raw'), gold: await value('gold_plated', 'Gold plated') };
+  }
+
+  /** The cast ring steps with plating set to run as `runs`. */
+  const withPlating = (ids: Setup, runs: object) => ({
+    steps: castSteps(ids).steps.map((step) => (step.key === 'plating' ? { ...step, runs } : step)),
+  });
+
+  it("saves and shows a step's run rule", async () => {
+    const tenant = await freshTenant();
+    const ids = await setup(tenant);
+    const finish = await finishValues(tenant);
+    const path = `/workflow/workflows/${ids.workflowId}/steps`;
+
+    const saved = await tenant.owner.put(path, withPlating(ids, { when: 'chosen', option_value_ids: [finish.gold] })).expect(200);
+    expectDocumented(workflowVersionResponseSchema, saved.body);
+
+    const read = await tenant.owner.get(`/workflow/workflows/${ids.workflowId}`).expect(200);
+    expectDocumented(workflowResponseSchema, read.body);
+    const steps = (read.body as { current_version: { steps: { key: string; runs: unknown }[] } }).current_version.steps;
+    expect(steps.find((step) => step.key === 'plating')!.runs).toEqual({
+      when: 'chosen',
+      option_values: [
+        { id: finish.gold, key: 'gold_plated', name: 'Gold plated', option: { id: finish.group, key: 'finish', name: 'Finish' } },
+      ],
+    });
+    for (const step of steps.filter((row) => row.key !== 'plating')) {
+      expect(step.runs).toEqual({ when: 'always' });
+    }
+  });
+
+  it('a later version keeps its own rules', async () => {
+    const tenant = await freshTenant();
+    const ids = await setup(tenant);
+    const finish = await finishValues(tenant);
+    const path = `/workflow/workflows/${ids.workflowId}/steps`;
+    await tenant.owner.put(path, withPlating(ids, { when: 'chosen', option_value_ids: [finish.gold] })).expect(200);
+    await tenant.owner.put(path, withPlating(ids, { when: 'always' })).expect(200);
+
+    const first = await tenant.owner.get(`/workflow/workflows/${ids.workflowId}/versions/1`).expect(200);
+    const second = await tenant.owner.get(`/workflow/workflows/${ids.workflowId}/versions/2`).expect(200);
+    const runsOf = (body: unknown) =>
+      (body as { steps: { key: string; runs: { when: string } }[] }).steps.find((step) => step.key === 'plating')!.runs.when;
+    expect(runsOf(first.body)).toBe('chosen');
+    expect(runsOf(second.body)).toBe('always');
+  });
+
+  it('a step sent without its rule keeps the one it has', async () => {
+    const tenant = await freshTenant();
+    const ids = await setup(tenant);
+    const finish = await finishValues(tenant);
+    const path = `/workflow/workflows/${ids.workflowId}/steps`;
+    await tenant.owner.put(path, withPlating(ids, { when: 'chosen', option_value_ids: [finish.gold] })).expect(200);
+
+    // Sent again with no `runs` at all, as a client that doesn't edit rules would.
+    const resaved = await tenant.owner.put(path, castSteps(ids)).expect(200);
+    const plating = (resaved.body as { number: number; steps: { key: string; runs: unknown }[] }).steps.find((step) => step.key === 'plating')!;
+    expect((resaved.body as { number: number }).number).toBe(2);
+    expect(plating.runs).toEqual(
+      expect.objectContaining({ when: 'chosen', option_values: [expect.objectContaining({ id: finish.gold })] }),
+    );
+  });
+
+  it('refuses unknown or foreign option values', async () => {
+    const tenant = await freshTenant();
+    const other = await freshTenant();
+    const ids = await setup(tenant);
+    const finish = await finishValues(tenant);
+    const foreign = await finishValues(other);
+    const path = `/workflow/workflows/${ids.workflowId}/steps`;
+
+    const response = await tenant.owner
+      .put(path, withPlating(ids, { when: 'chosen', option_value_ids: [finish.gold, foreign.gold] }))
+      .expect(400);
+    expect((response.body as { errors: { path: string }[] }).errors).toEqual([
+      expect.objectContaining({ path: 'steps.4.runs.option_value_ids.1' }),
+    ]);
+    const missing = await tenant.owner.put(path, withPlating(ids, { when: 'not_chosen', option_value_ids: [foreign.raw] })).expect(400);
+    expect((missing.body as { errors: { path: string }[] }).errors[0].path).toBe('steps.4.runs.option_value_ids.0');
+
+    await tenant.owner.put(path, withPlating(ids, { when: 'chosen', option_value_ids: [finish.gold, finish.gold] })).expect(400);
+    await tenant.owner.put(path, withPlating(ids, { when: 'chosen', option_value_ids: [] })).expect(400);
+    await tenant.owner.put(path, withPlating(ids, { when: 'always', option_value_ids: [finish.gold] })).expect(400);
+    expect((await tenant.owner.get(`/workflow/workflows/${ids.workflowId}`).expect(200)).body).toMatchObject({ current_version: null });
   });
 
   it('refuses steps that point at nothing, or at the wrong place', async () => {

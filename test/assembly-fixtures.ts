@@ -11,7 +11,7 @@ export interface AssemblyStaffClient extends StaffClient {
 
 /**
  * The pendant set (Orders spec, "Done when" 6), on top of `pricedCastPart`, published:
- * - Pendant: a ready-made cast part on the cast chain and workflow, sizes S (0.9) and M (1), the 10 mm cube.
+ * - Pendant: a ready-made cast part on the cast workflow, sizes S (0.9) and M (1), the 10 mm cube.
  * - Bail: a ready-made printed part in pattern resin (fixed), no sizing, one `print` step (machine time 10 min
  *   at 6/h) on a "Printed parts" workflow print → final QC → packing.
  * - Pendant set: an assembly offering material and finish, made of the pendant ×1 at M and the bail ×2, on an
@@ -57,7 +57,6 @@ export async function pricedAssembly(
   // The bail: printed in pattern resin, its one step priced by machine time.
   const printed = id(await staff.post('/catalog/categories', { key: 'printed_parts', name: 'Printed parts', required_measures: ['volume'] }).expect(201));
   const print = id(await staff.post('/pricing/step-types', { key: 'print', name: 'Print', position: 10, summary_group: 'making' }).expect(201));
-  await staff.put(`/pricing/categories/${printed}/steps`, { step_type_ids: [print] }).expect(200);
   await staff.put(`/pricing/step-types/${print}/prices`, { failure_percent: '0', blocks: [{ kind: 'machine_time', base_minutes: '10', hourly_rate: '6' }] }).expect(200);
   const printedWorkflow = id(await staff.post('/workflow/workflows', { key: 'printed_parts', name: 'Printed parts' }).expect(201));
   await staff
@@ -83,7 +82,6 @@ export async function pricedAssembly(
   );
   const assemblies = id(await staff.post('/catalog/categories', { key: 'assemblies', name: 'Assemblies', required_measures: [] }).expect(201));
   const assembly = id(await staff.post('/pricing/step-types', { key: 'assembly', name: 'Assembly', position: 70, summary_group: 'finishing' }).expect(201));
-  await staff.put(`/pricing/categories/${assemblies}/steps`, { step_type_ids: [assembly] }).expect(200);
   await staff
     .put(`/pricing/step-types/${assembly}/prices`, {
       failure_percent: '0',

@@ -145,11 +145,11 @@ describe('pricing: the done-when walkthrough', () => {
     await post('/pricing/delivery-speeds', { key: 'standard', name: 'Standard', surcharge_percent: '0', is_default: true }).expect(201);
     await post('/pricing/delivery-speeds', { key: 'rush', name: 'Rush', surcharge_percent: '30' }).expect(201);
 
-    // 2. The category's chain, and gold plating adds plating.
-    await put(`/pricing/categories/${categoryId}/steps`, { step_type_ids: [printPattern, castingTree, casting, polishing] }).expect(200);
-    await put(`/pricing/option-values/${v.gold}/step-effects`, { add: [plating], remove: [] }).expect(200);
-    // Quoting needs a workflow with every step the quote prices (Workflow/QC spec F13).
-    await castWorkflow({ post, put }, { steps: { printPattern, castingTree, casting, polishing, plating }, categoryId });
+    // 2. The category's workflow: its run rules make gold plating run plating and raw skip polishing.
+    await castWorkflow(
+      { post, put },
+      { steps: { printPattern, castingTree, casting, polishing, plating }, categoryId, options: { gold: v.gold, raw: v.raw } },
+    );
 
     const quote = async (extra: object = {}) => {
       const response = await post('/pricing/quotes', {

@@ -64,8 +64,8 @@ describe("portal: save a quote as the customer's own product", () => {
   });
 
   /**
-   * The priced cast part, published, with its own chain (casting, then polishing) and its own 50 %
-   * margin, so a saved product that failed to copy either would price differently. Luna (group
+   * The priced cast part, published, with its own 50 % margin, so a saved product that failed to
+   * copy it would price differently. Luna (group
    * trade): Anna owns it, Ben is a buyer. Sol: Sam owns it, Ben is a viewer. Each has its own design.
    */
   async function workspace() {
@@ -75,7 +75,6 @@ describe("portal: save a quote as the customer's own product", () => {
     const staff = clientFor(app, (await tokens.issueForUser(tenant.id, staffUser.id)).accessToken);
     const setup = await pricedCastPart(staff, prisma, { id: tenant.id, staffUserId: staffUser.id, runMetal });
     await staff.patch(`/catalog/products/${setup.productId}`, { published: true }).expect(200);
-    await staff.put(`/pricing/products/${setup.productId}/steps`, { step_type_ids: [setup.steps.casting, setup.steps.polishing] }).expect(200);
     await staff.put(`/pricing/products/${setup.productId}/margin`, { margin_percent: '50' }).expect(200);
 
     const id = (response: request.Response) => (response.body as { id: string }).id;
@@ -172,7 +171,7 @@ describe("portal: save a quote as the customer's own product", () => {
     expect(staffView.body).toMatchObject({ customer_id: w.luna, published: true, category_id: w.setup.categoryId });
     expect((staffView.body as { key: string }).key).toMatch(/^custom_cast_part_[a-z0-9]{6}$/);
 
-    // Its own design, so only options and size: the same price, through the copied chain and margin.
+    // Its own design, so only options and size: the same price, through the copied margin.
     const again = await quote(w.anna, w.luna, { ...choice, product_id: productId });
     expect(again.unit_price).toBe(original.unit_price);
 
@@ -183,6 +182,23 @@ describe("portal: save a quote as the customer's own product", () => {
     expect((await w.anna.get(portal(w.luna, `/quotes/${original.id}`)).expect(200)).body).toMatchObject({
       unit_price: original.unit_price,
     });
+  });
+
+  it("a private copy runs its source's own workflow", async () => {
+    const w = await workspace();
+    // The source has its own workflow, not its category's: casting only.
+    const own = ((await w.staff.post('/workflow/workflows', { key: 'own_casting', name: 'Own casting' }).expect(201)).body as { id: string }).id;
+    await w.staff
+      .put(`/workflow/workflows/${own}/steps`, { steps: [{ key: 'casting', name: 'Casting', step_type_id: w.setup.steps.casting }] })
+      .expect(200);
+    await w.staff.put(`/workflow/products/${w.setup.productId}/workflow`, { workflow_id: own }).expect(200);
+
+    const original = await lunaQuote(w);
+    const saved = (await w.ben.post(portal(w.luna, '/products'), { quote_id: original.id, name: 'Luna Moon Ring' }).expect(201))
+      .body as PortalProduct;
+
+    const copy = await w.staff.get(`/workflow/products/${saved.id}/workflow`).expect(200);
+    expect(copy.body).toEqual({ product_id: saved.id, workflow: { id: own, key: 'own_casting', name: 'Own casting' }, own: true });
   });
 
   it("keeps the saved product to its customer, and refuses quotes it can't be made from", async () => {

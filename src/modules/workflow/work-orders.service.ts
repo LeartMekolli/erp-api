@@ -20,7 +20,6 @@ import { workspaceCalendar } from '../orders/needs-today';
 import { groupPromise } from '../orders/order-lines';
 import { keySchema } from '../pricing/decimals';
 import { SettingsService } from '../settings/settings.service';
-import { missingStepTypes, resolveWorkflow } from './coverage';
 import { groupSummaries } from './group-summary';
 import type { HoldReason } from './holds';
 import { PIECE_SORTS, pieceFilterSchema, pieceWhere, workContext } from './piece-filters';
@@ -30,7 +29,7 @@ import type { WorkflowStepRow } from './coverage';
 import { actionFacts, listActions, listActors, listMoves, transitionFilters } from './move-history';
 import type { MoveHistoryQuery } from './move-history';
 import type { MoveActorsResponse, MoveHistoryResponse, MoveListItem } from './move-history-response';
-import { pathFor } from './path';
+import { pathFor, toRunRule, type RunnableStep } from './applicable-steps';
 import { customerView, groupProgress, inRework, stepTotals } from './progress';
 import type { GroupProgress, MoveFacts, StepTotals, TransitionFacts } from './progress';
 import { ensureDraw, historiesOf, toInspect } from './sampling';
@@ -205,8 +204,8 @@ export type GroupSourceType = 'quote' | 'order_line' | 'claim_line';
 export interface StartInput {
   workflowVersionId: string;
   quantity: number;
-  /** The step types the source priced; null runs every step. */
-  chainStepTypeIds: string[] | null;
+  /** The workflow steps the source priced and runs; null runs every `always` step. */
+  stepIds: string[] | null;
   source: { type: GroupSourceType; id: string };
   /** The quote the pieces were priced by, whichever source started them; Partners reads it. */
   quoteId?: string | null;
@@ -315,7 +314,7 @@ export class WorkOrdersService {
     }
   }
 
-  /** Starts a saved quote's pieces on its product's current workflow (B5). */
+  /** Starts a saved quote's pieces on the workflow version and steps the quote was priced on (B5, D2). */
   async startFromQuote(auth: TenantAuth, quoteId: string): Promise<GroupResponse> {
     let afterCommit: (() => Promise<void>)[] = [];
     let started: GroupResponse;
@@ -382,28 +381,11 @@ export class WorkOrdersService {
       );
     }
 
-    const workflow = await resolveWorkflow(tx, quote.productId);
-    if (!workflow) {
-      throw new ConflictException('The product has no workflow');
-    }
-    // The steps the quote priced, by key: step type keys never change.
-    const keys = (quote.breakdown as { steps: { key: string }[] }).steps.map((step) => step.key);
-    const types = await tx.stepType.findMany({ where: { key: { in: keys } }, select: { id: true, key: true } });
-    const idOf = new Map(types.map((type) => [type.key, type.id]));
-    const keyOf = new Map(types.map((type) => [type.id, type.key]));
-    // Step types are never deleted, so every key the quote priced still names one.
-    const chain = keys.map((key) => idOf.get(key)!);
-    const missing = missingStepTypes(workflow.steps, chain);
-    if (missing.length > 0) {
-      const names = missing.map((id) => keyOf.get(id)!);
-      throw new ConflictException(`Workflow ${workflow.name} has no ${names.join(', ')} step`);
-    }
-
     const inputs = quote.inputs as { file_version_id: string | null };
     const group = await this.start(tx, {
-      workflowVersionId: workflow.versionId,
+      workflowVersionId: quote.workflowVersionId,
       quantity,
-      chainStepTypeIds: chain,
+      stepIds: quote.stepIds,
       source,
       quoteId: quote.id,
       productId: quote.productId,
@@ -423,7 +405,7 @@ export class WorkOrdersService {
   /** Creates pieces 1..quantity at the first step of their path. The entry point for Orders and tests. */
   async start(tx: Prisma.TransactionClient, input: StartInput): Promise<GroupResponse> {
     const steps = await this.versionSteps(tx, input.workflowVersionId);
-    const path = pathFor(stepsForPath(steps), input.chainStepTypeIds);
+    const path = pathFor(stepsForPath(steps), input.stepIds);
     if (path.length === 0) {
       throw new ConflictException('The workflow has no step for these pieces');
     }
@@ -437,7 +419,8 @@ export class WorkOrdersService {
         fileVersionId: input.fileVersionId ?? null,
         customerId: input.customerId ?? null,
         quantity: input.quantity,
-        chainStepTypeIds: input.chainStepTypeIds ?? Prisma.DbNull,
+        stepIds: input.stepIds ?? [],
+        stepIdsKnown: input.stepIds !== null,
         parentGroupId: input.parentGroupId ?? null,
         createdByUserId: input.createdByUserId,
       },
@@ -481,7 +464,7 @@ export class WorkOrdersService {
   async customerProgress(tx: Prisma.TransactionClient, group: WorkOrderGroup): Promise<CustomerViewResponse> {
     const steps = await this.versionSteps(tx, group.workflowVersionId);
     const byId = new Map(steps.map((step) => [step.id, step]));
-    const path = pathFor(stepsForPath(steps), chainOf(group)).map((stepId) => ({
+    const path = pathFor(stepsForPath(steps), stepIdsOf(group)).map((stepId) => ({
       id: stepId,
       customer: (byId.get(stepId)!.config as StepConfig).customer,
     }));
@@ -801,7 +784,7 @@ export class WorkOrdersService {
         throw new NotFoundException('Work order not found');
       }
       const steps = await this.versionSteps(tx, row.group.workflowVersionId);
-      const path = pathFor(stepsForPath(steps), chainOf(row.group));
+      const path = pathFor(stepsForPath(steps), stepIdsOf(row.group));
       const byId = new Map(steps.map((step) => [step.id, step]));
       const history = await tx.transition.findMany({
         where: { workOrderId: id },
@@ -829,7 +812,7 @@ export class WorkOrdersService {
       throw new NotFoundException('Group not found');
     }
     const steps = await this.versionSteps(tx, group.workflowVersionId);
-    const path = pathFor(stepsForPath(steps), chainOf(group));
+    const path = pathFor(stepsForPath(steps), stepIdsOf(group));
     const { pieces, histories } = await this.piecesWithHistory(tx, id);
     const byId = new Map(steps.map((step) => [step.id, step]));
     const progress = groupProgress(
@@ -996,17 +979,18 @@ export const pieceInclude = {
   group: { select: { quantity: true, queueRank: true, dueOn: true } },
 } as const;
 
-export function stepsForPath(steps: WorkflowStepRow[]) {
+export function stepsForPath(steps: WorkflowStepRow[]): Pick<RunnableStep, 'id' | 'position' | 'runs'>[] {
   return steps.map((step) => ({
     id: step.id,
-    stepTypeId: step.stepTypeId,
-    priced: step.priced,
     position: step.position,
+    // The option ids are not loaded here and don't matter: `pathFor` only checks `when === 'always'`.
+    runs: toRunRule(step.runs, []),
   }));
 }
 
-export function chainOf(group: WorkOrderGroup): string[] | null {
-  return group.chainStepTypeIds === null ? null : (group.chainStepTypeIds as string[]);
+/** The step ids a group runs; null when it kept none, so every `always` step runs. */
+export function stepIdsOf(group: Pick<WorkOrderGroup, 'stepIds' | 'stepIdsKnown'>): string[] | null {
+  return group.stepIdsKnown ? group.stepIds : null;
 }
 
 type PieceRow = WorkOrder & { currentStep: { id: string; key: string; name: string } | null; group: { quantity: number } };

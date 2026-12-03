@@ -4,9 +4,9 @@ import type { Prisma } from '../../generated/prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
 import { planOf } from '../payments/plans/plan-of';
 import type { WorkflowStepRow } from '../workflow/coverage';
-import { pathFor } from '../workflow/path';
+import { pathFor } from '../workflow/applicable-steps';
 import type { StepConfig } from '../workflow/workflow-config';
-import { chainOf, stepsForPath } from '../workflow/work-orders.service';
+import { stepIdsOf, stepsForPath } from '../workflow/work-orders.service';
 
 /**
  * Progress emails (Workflow 2 spec, goals 15–20): one per order and customer-facing step name, once every
@@ -110,7 +110,7 @@ async function emailedSteps(tx: Prisma.TransactionClient, versions: StepsByVersi
   const emailed = new Map<string, Map<string, EmailedAt>>();
   for (const group of groups) {
     const steps = await versions.of(group.workflowVersionId);
-    const path = pathFor(stepsForPath(steps), chainOf(group));
+    const path = pathFor(stepsForPath(steps), stepIdsOf(group));
     const byId = new Map(steps.map((step) => [step.id, step]));
     path.forEach((stepId, index) => {
       const { customer } = byId.get(stepId)!.config as StepConfig;

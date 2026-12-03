@@ -23,6 +23,7 @@ interface VersionStep {
   key: string;
   name: string;
   step_type: { id: string };
+  runs: { when: 'always' } | { when: 'chosen' | 'not_chosen'; option_values: { id: string }[] };
   checklist: object[];
   defects: { defect_id: string; outcome: string; rework_to: string | null }[];
   rework_targets: string[];
@@ -137,6 +138,7 @@ describe('Orders 3b: job summaries, production planning and couriers', () => {
           key: step.key,
           name: step.name,
           step_type_id: step.step_type.id,
+          runs: step.runs.when === 'always' ? step.runs : { when: step.runs.when, option_value_ids: step.runs.option_values.map((value) => value.id) },
           checklist: step.checklist,
           defects: step.defects.map(({ defect_id, outcome, rework_to }) => ({ defect_id, outcome, ...(rework_to ? { rework_to } : {}) })),
           rework_targets: step.rework_targets,

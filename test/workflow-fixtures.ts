@@ -20,7 +20,10 @@ export interface CastStepTypes {
  *
  * `setSteps(extra)` sends the steps again with `extra` before final QC, which adds the next version.
  */
-export async function castWorkflow(staff: StaffClient, cast: { steps: CastStepTypes; categoryId: string }) {
+export async function castWorkflow(
+  staff: StaffClient,
+  cast: { steps: CastStepTypes; categoryId: string; options: { gold: string; raw: string } },
+) {
   const id = (response: request.Response) => (response.body as { id: string }).id;
   const notPriced = async (key: string, name: string, position: number) =>
     id(await staff.post('/pricing/step-types', { key, name, position, summary_group: null }).expect(201));
@@ -54,6 +57,7 @@ export async function castWorkflow(staff: StaffClient, cast: { steps: CastStepTy
       key: 'polishing',
       name: 'Polishing',
       step_type_id: steps.polishing,
+      runs: { when: 'not_chosen', option_value_ids: [cast.options.raw] },
       checklist: [
         {
           key: 'surface',
@@ -75,7 +79,7 @@ export async function castWorkflow(staff: StaffClient, cast: { steps: CastStepTy
       fail: { min_photos: 0, comment_required: true },
       customer: { visible: true, name: 'Finishing' },
     },
-    { key: 'plating', name: 'Plating', step_type_id: steps.plating },
+    { key: 'plating', name: 'Plating', step_type_id: steps.plating, runs: { when: 'chosen', option_value_ids: [cast.options.gold] } },
   ];
   const after = [
     {

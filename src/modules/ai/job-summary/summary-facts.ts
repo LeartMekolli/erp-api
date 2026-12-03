@@ -4,8 +4,8 @@ import type { ClaimSettings } from '../../claims/claim-settings';
 import { localDate } from '../../orders/dates';
 import { chosenOptions } from '../../partners/partner-jobs.service';
 import type { SettingKey } from '../../settings/setting-keys';
-import { pathFor } from '../../workflow/path';
-import { chainOf, stepsForPath } from '../../workflow/work-orders.service';
+import { pathFor } from '../../workflow/applicable-steps';
+import { stepIdsOf, stepsForPath } from '../../workflow/work-orders.service';
 import type { StepConfig } from '../../workflow/workflow-config';
 import type { JobSummaryFacts } from './summary-prompt';
 
@@ -49,7 +49,7 @@ export async function jobSummaryFacts(tx: Tx, assignmentId: string, settings: Pa
 
   const versionSteps = await tx.workflowStep.findMany({ where: { versionId: group.workflowVersionId }, include: { stepType: true } });
   const stepById = new Map(versionSteps.map((step) => [step.id, step]));
-  const partnerSteps = pathFor(stepsForPath(versionSteps), chainOf(group))
+  const partnerSteps = pathFor(stepsForPath(versionSteps), stepIdsOf(group))
     .map((id) => stepById.get(id)!)
     .filter((step) => step.doneBy === 'partner');
 
