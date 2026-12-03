@@ -138,6 +138,21 @@ describe('pricing: assemblies', () => {
     expect(bailQuote).toMatchObject({ product_id: tenant.bail, quantity: 6, total: bail.total, inputs: { options: {}, size: null } });
     expect(bailQuote.materials.map((material) => material.key)).toEqual(['pattern_resin']);
 
+    // Each quote records the version of its own product's workflow, and the steps that applied.
+    const workflowKey = async (quoteId: string) =>
+      prisma.inTenant(tenant.id, async (tx) => {
+        const row = await tx.quote.findUniqueOrThrow({ where: { id: quoteId } });
+        const version = await tx.workflowVersion.findUniqueOrThrow({
+          where: { id: row.workflowVersionId! },
+          include: { workflow: { select: { key: true } }, steps: { select: { id: true, key: true } } },
+        });
+        const keys = row.stepIds.map((id) => version.steps.find((step) => step.id === id)!.key);
+        return [version.workflow.key, keys];
+      });
+    expect(await workflowKey(quote.id)).toEqual(['assemblies', ['assembly', 'packing']]);
+    expect(await workflowKey(pendant.quote_id)).toEqual(['cast_rings', ['print_pattern', 'casting_tree', 'casting', 'polishing', 'final_qc', 'packing']]);
+    expect(await workflowKey(bail.quote_id)).toEqual(['printed_parts', ['print', 'final_qc', 'packing']]);
+
     // Staff list the set's quote, not its parts'.
     const listed = (await tenant.staff.get('/pricing/quotes').expect(200)).body as { data: { id: string }[] };
     expect(listed.data.map((row) => row.id)).toEqual([quote.id]);

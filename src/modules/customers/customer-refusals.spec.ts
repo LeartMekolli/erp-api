@@ -24,12 +24,10 @@ describe('customer refusals', () => {
     for (const code of [
       'price_missing',
       'no_steps',
-      'step_conflict',
       'density_missing',
       'unit_mismatch',
       'price_too_large',
       'workflow_missing',
-      'workflow_step_missing',
     ] as const) {
       expect(CUSTOMER_REFUSAL_MESSAGES[code]).toBe("We can't price this configuration yet. Please contact us.");
     }

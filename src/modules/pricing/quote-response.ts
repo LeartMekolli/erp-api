@@ -13,13 +13,11 @@ export const QUOTE_REFUSAL_CODES = [
   ...REFUSAL_CODES,
   'no_steps',
   'price_too_large',
-  'step_conflict',
   'step_price_missing',
   'density_missing',
   'unit_mismatch',
-  // The product has no workflow, or its workflow lacks a step the quote prices (Workflow/QC spec F13).
+  // The product has no workflow, or no version of it.
   'workflow_missing',
-  'workflow_step_missing',
   // The workshop the customer picked can't take the job right now (Partners spec, goal 12).
   'partner_unavailable',
   // An assembly's quantity needs more of a part than one quote can hold (Orders spec, goal 6).
@@ -32,7 +30,7 @@ export const quoteRefusalSchema = z.strictObject({
   message: z.string(),
   /** The option rule that refused, for `rule_excludes` and `rule_requires`. */
   rule_id: z.uuid().optional(),
-  /** The step that could not be priced, or that the product's workflow lacks, by key. */
+  /** The step type that could not be priced, by key. */
   step: z.string().optional(),
   /** For an assembly: the position of the part that refused. */
   part: z.number().int().optional(),
@@ -77,7 +75,7 @@ export const breakdownSchema = z.strictObject({
   scale: z.string(),
   /** The design's measures at `scale`, in catalog units. */
   measures: z.array(z.strictObject({ type: z.enum(MEASURE_TYPES), value: z.string(), unit: z.string() })),
-  /** Costs per piece, in chain order. */
+  /** Costs per piece, one line per charged step type, in workflow order. `key` is the step type's key. */
   steps: z.array(
     z.strictObject({
       key: z.string(),
@@ -159,6 +157,18 @@ export const quoteResponseSchema = z.strictObject({
   customer_id: z.uuid().nullable(),
   /** The workshop the customer picked, and what it is paid for the job; null at the workspace's own prices. */
   partner: z.strictObject({ id: z.uuid(), cost: z.string() }).nullable(),
+  /**
+   * The workflow version the quote was priced on and the steps that applied, in workflow order;
+   * null for a quote saved before quotes recorded their version.
+   */
+  workflow: z
+    .strictObject({
+      id: z.uuid(),
+      name: z.string(),
+      version: z.number().int(),
+      steps: z.array(z.strictObject({ key: z.string(), name: z.string() })),
+    })
+    .nullable(),
   inputs: quoteInputsSchema,
   /** The configuration's material and every material a step names, as priced at quote time. */
   materials: z.array(quoteMaterialSchema),

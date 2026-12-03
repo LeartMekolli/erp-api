@@ -27,12 +27,10 @@ export const CUSTOMER_REFUSAL_MESSAGES: Record<QuoteRefusalCode, string> = {
   price_missing: CONTACT_US,
   no_steps: CONTACT_US,
   price_too_large: CONTACT_US,
-  step_conflict: CONTACT_US,
   step_price_missing: CONTACT_US,
   density_missing: CONTACT_US,
   unit_mismatch: CONTACT_US,
   workflow_missing: CONTACT_US,
-  workflow_step_missing: CONTACT_US,
   partner_unavailable: "This workshop can't take this job right now. Please pick another.",
   quantity_too_large: 'This quantity is too large. Please order fewer.',
 };

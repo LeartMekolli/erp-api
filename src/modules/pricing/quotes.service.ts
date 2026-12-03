@@ -18,18 +18,16 @@ import { visibleTo } from '../catalog/visibility';
 import type { TenantAuth } from '../identity/auth-context';
 import { planOf, planOffersSpeed } from '../payments/plans/plan-of';
 import type { PlanBenefits } from '../payments/plans/plan-of';
-import { missingStepTypes, resolveWorkflow } from '../workflow/coverage';
+import { applicableSteps, chargedStepTypes } from '../workflow/applicable-steps';
+import { resolveWorkflow, runnable } from '../workflow/coverage';
 import { partnerStepTypeIds } from '../workflow/partner-steps';
 import { AdjustmentsService } from './adjustments.service';
 import type { Adjustments } from './adjustments.service';
 import { composeAssembly } from './assembly-quote';
 import type { Block } from './blocks';
-import { resolveChain } from './chain';
-import type { ChainStep } from './chain';
-import { ChainsService } from './chains.service';
 import { keySchema } from './decimals';
 import { priceConfiguration, tierFor } from './engine';
-import type { Breakdown } from './engine';
+import type { Breakdown, PricedStep } from './engine';
 import { partnerCost, pricesFor } from './partner-cost';
 import type { PriceSource } from './partner-cost';
 import type {
@@ -42,6 +40,7 @@ import type {
   QuoteResultResponse,
   QuoteSummaryResponse,
 } from './quote-response';
+import type { SummaryGroup } from './pricing-response';
 import type { PricedMaterial } from './step-cost';
 import { PricingProfileService } from './step-types.service';
 import { customerSummary } from './summary';
@@ -93,8 +92,9 @@ type Requester = Pick<TenantAuth, 'tenantId' | 'userId'>;
 export interface QuotedJob {
   productId: string;
   quantity: number;
-  /** The step types the quote priced. */
-  chainStepTypeIds: string[];
+  /** The workflow version the quote was priced on, and the steps of it that apply. */
+  workflowVersionId: string;
+  stepIds: string[];
   optionValueIds: string[];
   /** At the chosen size, in base units (mm, mm², mm³). */
   measures: { type: string; value: Prisma.Decimal }[];
@@ -116,9 +116,10 @@ interface PricedRun {
   breakdown: Breakdown;
   materials: QuoteMaterial[];
   profile: Awaited<ReturnType<PricingProfileService['get']>>;
-  /** The keys of the chain's steps that are the partner's; empty without a partner. */
+  /** The keys of the applicable steps' types that are the partner's; empty without a partner. */
   partnerStepKeys: Set<string>;
-  chainStepTypeIds: string[];
+  /** The version the product's workflow was priced on, and the steps that applied, in workflow order. */
+  workflow: { id: string; name: string; versionId: string; versionNumber: number; stepIds: string[] };
 }
 
 /** One part of an assembly, priced at the quantity the line needs (Orders spec, goal 6). */
@@ -212,8 +213,8 @@ function quoteMaterial(material: Material, price: ResolvedPrice): QuoteMaterial 
 /** A step price of either list: the workspace's, or a partner's. */
 type PriceRow = Pick<StepPrice, 'stepTypeId' | 'materialId' | 'failurePercent' | 'blocks'>;
 
-/** The most specific price of each chain step: for the configuration's material, else the step's default (Q2). */
-function mostSpecific(rows: PriceRow[], steps: ChainStep[], materialId: string): Map<string, PriceRow> {
+/** The most specific price of each charged step type: for the configuration's material, else the default (Q2). */
+function mostSpecific(rows: PriceRow[], steps: PricedStep[], materialId: string): Map<string, PriceRow> {
   const prices = new Map<string, PriceRow>();
   for (const step of steps) {
     const price =
@@ -265,7 +266,6 @@ export class QuotesService {
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
     private readonly check: CheckService,
-    private readonly chains: ChainsService,
     private readonly adjustments: AdjustmentsService,
     private readonly profile: PricingProfileService,
     private readonly materials: MaterialsService,
@@ -342,6 +342,8 @@ export class QuotesService {
           ...shared,
           partnerId: partner?.partnerId ?? null,
           partnerCost: partner ? partnerCost(result.breakdown.steps, result.partnerStepKeys, body.quantity) : null,
+          workflowVersionId: result.workflow.versionId,
+          stepIds: result.workflow.stepIds,
         },
       });
       for (const [index, part] of parts.entries()) {
@@ -359,6 +361,8 @@ export class QuotesService {
             breakdown: breakdownJson(breakdown, partEvaluation),
             summary: summaryJson(customerSummary(breakdown).lines),
             ...shared,
+            workflowVersionId: part.result.workflow.versionId,
+            stepIds: part.result.workflow.stepIds,
             parentQuoteId: row.id,
             position: part.position,
           },
@@ -510,7 +514,8 @@ export class QuotesService {
       const job: QuotedJob = {
         productId: product.id,
         quantity: body.quantity,
-        chainStepTypeIds: result.chainStepTypeIds,
+        workflowVersionId: result.workflow.versionId,
+        stepIds: result.workflow.stepIds,
         optionValueIds: result.evaluation.valueIds,
         measures: result.evaluation.measures,
       };
@@ -609,7 +614,10 @@ export class QuotesService {
   }
 
   async get(tenantId: string, id: string): Promise<QuoteResponse> {
-    return this.prisma.inTenant(tenantId, async (tx) => toStaffView(await this.find(tx, id)));
+    return this.prisma.inTenant(tenantId, async (tx) => {
+      const row = await this.find(tx, id);
+      return toStaffView(row, (await workflowOf(tx, [row])).get(row.id) ?? null);
+    });
   }
 
   async summary(tenantId: string, id: string): Promise<QuoteSummaryResponse> {
@@ -630,7 +638,8 @@ export class QuotesService {
         take: query.limit + 1,
       });
       const page = toPage(rows, query.limit, secret);
-      return { data: page.data.map(toStaffView), next_cursor: page.next_cursor };
+      const workflows = await workflowOf(tx, page.data);
+      return { data: page.data.map((row) => toStaffView(row, workflows.get(row.id) ?? null)), next_cursor: page.next_cursor };
     });
   }
 
@@ -660,14 +669,25 @@ export class QuotesService {
       file_version_id: inputs.file_version_id ?? undefined,
       quantity: pieces,
     };
-    const result = await this.run(tx, quote.tenantId, product, request, {
-      adjustments,
-      groupKey: inputs.customer_group,
-      speedKey: inputs.delivery_speed,
-      // The partner's cost comes from the steps; the customer's adjustments don't change it.
-      plan: null,
-      partnerId,
-    });
+    // The quote's own version and steps, so a version saved later changes neither the cost nor which
+    // steps are the partner's. A row from before quotes recorded them falls back to the newest
+    // version, until the reset in Task 7.
+    const fixed = quote.workflowVersionId ? { versionId: quote.workflowVersionId, stepIds: quote.stepIds } : undefined;
+    const result = await this.run(
+      tx,
+      quote.tenantId,
+      product,
+      request,
+      {
+        adjustments,
+        groupKey: inputs.customer_group,
+        speedKey: inputs.delivery_speed,
+        // The partner's cost comes from the steps; the customer's adjustments don't change it.
+        plan: null,
+        partnerId,
+      },
+      fixed,
+    );
     if (!result.accepted) {
       return { cost: null, refusals: result.reasons };
     }
@@ -675,9 +695,11 @@ export class QuotesService {
   }
 
   /**
-   * Prices a configuration (Pricing spec, "Order of calculation"): the Catalog check, the step chain,
-   * the workflow's coverage of it, each step's price and the materials they name, then the engine.
-   * With `partnerId`, the partner's prices replace the workspace's on the partner's steps.
+   * Prices a configuration (Pricing spec, "Order of calculation"): the Catalog check, the workflow
+   * version's applicable steps, each charged step type's price and the materials they name, then the
+   * engine. With `partnerId`, the partner's prices replace the workspace's on the partner's steps.
+   * With `fixed`, the version and the applicable steps are the ones given (a saved quote's), not
+   * the newest version's.
    */
   private async run(
     tx: Prisma.TransactionClient,
@@ -685,6 +707,7 @@ export class QuotesService {
     product: { id: string; name: string },
     request: z.infer<typeof checkRequestSchema> & { quantity: number },
     pricing: { adjustments: Adjustments; groupKey: string | null; speedKey: string | null; plan: PlanBenefits | null; partnerId?: string },
+    fixed?: { versionId: string; stepIds: string[] },
   ): Promise<
     | { accepted: false; reasons: QuoteRefusal[] }
     | {
@@ -693,9 +716,9 @@ export class QuotesService {
         breakdown: Breakdown;
         materials: QuoteMaterial[];
         profile: Awaited<ReturnType<PricingProfileService['get']>>;
-        /** The keys of the chain's steps that are the partner's; empty without a partner. */
+        /** The keys of the applicable steps' types that are the partner's; empty without a partner. */
         partnerStepKeys: Set<string>;
-        chainStepTypeIds: string[];
+        workflow: PricedRun['workflow'];
       }
   > {
     // 1. The Catalog check.
@@ -704,55 +727,48 @@ export class QuotesService {
       return { accepted: false, reasons: evaluation.reasons };
     }
 
-    // 2. The step chain.
-    const chain = resolveChain({ ...(await this.chains.load(tx, product.id)), chosenValueIds: evaluation.valueIds });
-    if ('conflict' in chain) {
-      const { step, adding, removing } = chain.conflict;
-      return {
-        accepted: false,
-        reasons: [{ code: 'step_conflict', step, message: `${adding} adds step ${step}, which ${removing} removes` }],
-      };
-    }
-
-    // 2b. Production must be able to do every step the quote prices (Workflow/QC spec F13).
-    const workflow = await resolveWorkflow(tx, product.id);
+    // 2. The workflow version and its applicable steps.
+    const workflow = fixed ? await this.fixedWorkflow(tx, fixed) : await resolveWorkflow(tx, product.id);
     if (!workflow) {
       return { accepted: false, reasons: [{ code: 'workflow_missing', message: `Product ${product.name} has no workflow` }] };
     }
-    const missing = new Set(missingStepTypes(workflow.steps, chain.steps.map((step) => step.id)));
-    if (missing.size > 0) {
+    const runnables = workflow.steps.map(runnable);
+    const applicableIds = fixed ? fixed.stepIds : applicableSteps(runnables, evaluation.valueIds);
+    const applicable = workflow.steps.filter((step) => applicableIds.includes(step.id));
+
+    // 3. The step types charged: the applicable priced steps' types, each once, in workflow order.
+    const typeById = new Map(workflow.steps.map((step) => [step.stepTypeId, step.stepType]));
+    const charged: PricedStep[] = chargedStepTypes(runnables, applicableIds).map((id) => {
+      const type = typeById.get(id)!;
+      return { id: type.id, key: type.key, name: type.name, summaryGroup: type.summaryGroup as SummaryGroup };
+    });
+    if (charged.length === 0) {
       return {
         accepted: false,
-        reasons: chain.steps
-          .filter((step) => missing.has(step.id))
-          .map((step) => ({
-            code: 'workflow_step_missing' as const,
-            step: step.key,
-            message: `Workflow ${workflow.name} has no ${step.key} step`,
-          })),
+        reasons: [{ code: 'no_steps', message: `No priced step of workflow ${workflow.name} applies to this configuration` }],
       };
     }
 
-    // 3. Each step's price (the material's own, else the step's default; the partner's on its steps)
+    // Each step's price (the material's own, else the step's default; the partner's on its steps)
     // and every material it names.
     const materialId = evaluation.material.id;
-    const where = { stepTypeId: { in: chain.steps.map((step) => step.id) }, OR: [{ materialId: null }, { materialId }] };
-    const partnerStepTypes = pricing.partnerId ? partnerStepTypeIds(workflow.steps) : new Set<string>();
+    const where = { stepTypeId: { in: charged.map((step) => step.id) }, OR: [{ materialId: null }, { materialId }] };
+    const partnerStepTypes = pricing.partnerId ? partnerStepTypeIds(applicable) : new Set<string>();
     const source: PriceSource<PriceRow> = {
-      workspace: mostSpecific(await tx.stepPrice.findMany({ where }), chain.steps, materialId),
+      workspace: mostSpecific(await tx.stepPrice.findMany({ where }), charged, materialId),
       partner: pricing.partnerId
         ? {
             partnerStepTypeIds: partnerStepTypes,
             prices: mostSpecific(
               await tx.partnerStepPrice.findMany({ where: { ...where, partnerId: pricing.partnerId } }),
-              chain.steps,
+              charged,
               materialId,
             ),
           }
         : undefined,
     };
     const prices = new Map<string, PriceRow>();
-    for (const step of chain.steps) {
+    for (const step of charged) {
       const price = pricesFor(source, step.id);
       if (price) prices.set(step.id, price);
     }
@@ -769,7 +785,7 @@ export class QuotesService {
     const profile = await this.profile.get(tx);
     const result = priceConfiguration({
       quantity: request.quantity,
-      steps: chain.steps.map((step) => {
+      steps: charged.map((step) => {
         const price = prices.get(step.id);
         return { step, price: price ? { failurePercent: price.failurePercent, blocks: price.blocks as Block[] } : null };
       }),
@@ -794,8 +810,39 @@ export class QuotesService {
       breakdown: result.breakdown,
       materials: priced.list,
       profile,
-      partnerStepKeys: new Set(chain.steps.filter((step) => partnerStepTypes.has(step.id)).map((step) => step.key)),
-      chainStepTypeIds: chain.steps.map((step) => step.id),
+      partnerStepKeys: new Set(charged.filter((step) => partnerStepTypes.has(step.id)).map((step) => step.key)),
+      workflow: {
+        id: workflow.workflowId,
+        name: workflow.name,
+        versionId: workflow.versionId,
+        versionNumber: workflow.versionNumber,
+        stepIds: applicableIds,
+      },
+    };
+  }
+
+  /** A saved quote's version, with its steps; one that is gone cannot happen for a quote made since quotes record it. */
+  private async fixedWorkflow(tx: Prisma.TransactionClient, fixed: { versionId: string; stepIds: string[] }) {
+    const version = await tx.workflowVersion.findUnique({
+      where: { id: fixed.versionId },
+      include: {
+        workflow: { select: { id: true, name: true } },
+        steps: { include: { stepType: true, options: { select: { optionValueId: true } } }, orderBy: { position: 'asc' } },
+      },
+    });
+    if (!version) {
+      throw new InternalServerErrorException('The workflow version the quote was priced on is gone');
+    }
+    const wanted = new Set(fixed.stepIds);
+    if (version.steps.filter((step) => wanted.has(step.id)).length !== wanted.size) {
+      throw new InternalServerErrorException('A step the quote was priced on is gone from its workflow version');
+    }
+    return {
+      workflowId: version.workflow.id,
+      name: version.workflow.name,
+      versionId: version.id,
+      versionNumber: version.number,
+      steps: version.steps.filter((step) => wanted.has(step.id)),
     };
   }
 
@@ -884,7 +931,34 @@ function toSummary(row: Quote, productName: string): QuoteSummaryResponse {
   };
 }
 
-function toStaffView(row: Quote): QuoteResponse {
+/** The version a quote was priced on, with the quote's steps in workflow order. */
+async function workflowOf(tx: Prisma.TransactionClient, rows: Quote[]): Promise<Map<string, QuoteResponse['workflow']>> {
+  const versionIds = [...new Set(rows.flatMap((row) => (row.workflowVersionId ? [row.workflowVersionId] : [])))];
+  const versions = await tx.workflowVersion.findMany({
+    where: { id: { in: versionIds } },
+    select: { id: true, number: true, workflow: { select: { id: true, name: true } }, steps: { select: { id: true, key: true, name: true } } },
+  });
+  const byVersion = new Map(versions.map((version) => [version.id, version]));
+  const views = new Map<string, QuoteResponse['workflow']>();
+  for (const row of rows) {
+    const version = row.workflowVersionId ? byVersion.get(row.workflowVersionId) : undefined;
+    if (!version) continue;
+    const steps = new Map(version.steps.map((step) => [step.id, step]));
+    views.set(row.id, {
+      id: version.workflow.id,
+      name: version.workflow.name,
+      version: version.number,
+      // `stepIds` is saved in workflow order.
+      steps: row.stepIds.flatMap((id) => {
+        const step = steps.get(id);
+        return step ? [{ key: step.key, name: step.name }] : [];
+      }),
+    });
+  }
+  return views;
+}
+
+function toStaffView(row: Quote, workflow: QuoteResponse['workflow']): QuoteResponse {
   // Quotes saved before assemblies existed have no `parts`.
   const breakdown = row.breakdown as Omit<BreakdownJson, 'parts'> & { parts?: BreakdownJson['parts'] };
   return {
@@ -899,6 +973,7 @@ function toStaffView(row: Quote): QuoteResponse {
     created_at: row.createdAt.toISOString(),
     customer_id: row.customerId,
     partner: row.partnerId && row.partnerCost ? { id: row.partnerId, cost: row.partnerCost.toFixed(2) } : null,
+    workflow,
     // Quotes made before plans existed have no `plan`.
     inputs: { plan: null, ...(row.inputs as Omit<QuoteInputs, 'plan'>) },
     materials: row.materials as QuoteMaterial[],

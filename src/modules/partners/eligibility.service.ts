@@ -4,7 +4,6 @@ import { Prisma } from '../../generated/prisma/client';
 import type { WorkOrderGroup } from '../../generated/prisma/client';
 import { QuotesService } from '../pricing/quotes.service';
 import type { QuotedJob } from '../pricing/quotes.service';
-import { resolveWorkflow } from '../workflow/coverage';
 import type { WorkflowStepRow } from '../workflow/coverage';
 import { pathFor } from '../workflow/path';
 import { chainOf, stepsForPath } from '../workflow/work-orders.service';
@@ -138,15 +137,14 @@ export class EligibilityService {
     };
   }
 
-  /** A job only quoted so far, judged on the product's current workflow and the steps the quote priced. */
+  /** A job only quoted so far, judged on the version and the steps the quote runs. */
   async quotedJob(tx: Tx, job: QuotedJob): Promise<Pick<Job, 'facts' | 'partnerSteps'>> {
-    const workflow = await resolveWorkflow(tx, job.productId);
-    if (!workflow) {
-      throw new ConflictException('The product has no workflow');
-    }
-    const path = pathFor(stepsForPath(workflow.steps), job.chainStepTypeIds);
-    const byId = new Map(workflow.steps.map((step) => [step.id, step]));
-    return this.facts(tx, path.map((id) => byId.get(id)!), job.quantity, job.optionValueIds, job.measures);
+    const steps = await tx.workflowStep.findMany({
+      where: { versionId: job.workflowVersionId, id: { in: job.stepIds } },
+      include: { stepType: true },
+      orderBy: { position: 'asc' },
+    });
+    return this.facts(tx, steps, job.quantity, job.optionValueIds, job.measures);
   }
 
   /** The job's facts from the steps of its path, in order. */
