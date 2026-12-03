@@ -195,7 +195,15 @@ export class WorkflowsController {
       'an archived skill is a 400 on its field when added to a step; a step that has it in the current version ' +
       'keeps it, so turning one off never makes a workflow impossible to save. ' +
       'Send `based_on_version`, the version the steps were edited from (null for none yet): when someone else ' +
-      'has saved since, nothing is saved and the answer is a 409 `version_changed` with `current_version`.',
+      'has saved since, nothing is saved and the answer is a 409 `version_changed` with `current_version`. ' +
+      '`runs` says when a step runs: `always`, or only when (`chosen`) or unless (`not_chosen`) any of its ' +
+      '`option_value_ids` is picked; a quote charges each priced step type once among the steps that run. ' +
+      'Left out, `runs` and `done_by` keep what the step has in the current version; a new step runs always ' +
+      "and is the partner's. An unknown option value is a 400 on `steps.N.runs.option_value_ids.M`. " +
+      'A save that changes what customers are charged (a priced step added, removed or retyped, or its rule ' +
+      'or `done_by` changed; on a first version, any priced step) also needs `pricing.write`, else nothing ' +
+      'is saved and the answer is a 403 `pricing_permission_required` naming the steps. Reordering, ' +
+      'checklists, QC and unpriced steps need only `workflow.write`.',
     body: workflowStepsSchema,
     response: workflowVersionResponseSchema,
     errors: [400, { status: 403, schema: pricingPermissionRequiredResponseSchema }, 404, { status: 409, schema: versionChangedResponseSchema }],
@@ -227,6 +235,10 @@ export class WorkflowsController {
 
   @ApiDoc({
     summary: "Set the workflow a category's products go through.",
+    description:
+      "When the new workflow's priced steps differ from the current one's, this changes what customers are " +
+      'charged and also needs `pricing.write`, else a 403 `pricing_permission_required` naming the steps. ' +
+      "Products with their own workflow aren't affected.",
     body: assignWorkflowSchema,
     response: categoryWorkflowResponseSchema,
     errors: [400, { status: 403, schema: pricingPermissionRequiredResponseSchema }, 404],
@@ -257,6 +269,9 @@ export class WorkflowsController {
 
   @ApiDoc({
     summary: "Give a product its own workflow in place of its category's.",
+    description:
+      "Compared with the workflow the product goes through now (its own, else its category's): when the " +
+      'priced steps differ, this also needs `pricing.write`, else a 403 `pricing_permission_required` naming the steps.',
     body: assignWorkflowSchema,
     response: productWorkflowResponseSchema,
     errors: [400, { status: 403, schema: pricingPermissionRequiredResponseSchema }, 404],
@@ -273,6 +288,9 @@ export class WorkflowsController {
 
   @ApiDoc({
     summary: "Send a product back to its category's workflow.",
+    description:
+      "When the category's workflow prices different steps from the product's own, this also needs " +
+      '`pricing.write`, else a 403 `pricing_permission_required` naming the steps.',
     errors: [400, { status: 403, schema: pricingPermissionRequiredResponseSchema }, 404],
   })
   @RequirePermission('workflow.write')

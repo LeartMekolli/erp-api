@@ -314,7 +314,7 @@ export class WorkOrdersService {
     }
   }
 
-  /** Starts a saved quote's pieces on its product's current workflow (B5). */
+  /** Starts a saved quote's pieces on the workflow version and steps the quote was priced on (B5, D2). */
   async startFromQuote(auth: TenantAuth, quoteId: string): Promise<GroupResponse> {
     let afterCommit: (() => Promise<void>)[] = [];
     let started: GroupResponse;

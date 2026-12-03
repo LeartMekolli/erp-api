@@ -339,7 +339,7 @@ describe('workflow: workflows, versions and assignment', () => {
     // The new step can be used in the workflow at once. The workflow's priced steps are set by someone with
     // pricing.write first: adding priced steps to an empty workflow changes what is charged.
     await tenant.owner.put(`/workflow/workflows/${ids.workflowId}/steps`, castSteps(ids)).expect(200);
-    const steps =[...castSteps(ids).steps, { key: 'engraving', name: 'Engraving', step_type_id: engraving }];
+    const steps = [...castSteps(ids).steps, { key: 'engraving', name: 'Engraving', step_type_id: engraving }];
     await editor.post('/workflow/step-types', { name: '' }).expect(400);
     await http()
       .put(`/workflow/workflows/${ids.workflowId}/steps`)

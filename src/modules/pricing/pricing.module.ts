@@ -13,8 +13,8 @@ import { PricingProfileService, StepTypesService } from './step-types.service';
 /** Step types, step prices, adjustments and quotes: what a configuration costs (Pricing spec). */
 @Module({
   imports: [AuditModule, CatalogModule],
-  controllers: [StepTypesController,StepPricesController, AdjustmentsController, QuotesController],
-  providers: [StepTypesService, PricingProfileService,StepPricesService, AdjustmentsService, QuotesService],
+  controllers: [StepTypesController, StepPricesController, AdjustmentsController, QuotesController],
+  providers: [StepTypesService, PricingProfileService, StepPricesService, AdjustmentsService, QuotesService],
   exports: [AdjustmentsService, QuotesService, StepPricesService],
 })
 export class PricingModule {}

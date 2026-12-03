@@ -16,7 +16,7 @@ export const stepTypeResponseSchema = z.strictObject({
   position: z.number().int(),
   /** Where the step's cost shows in the customer summary; null for a step nobody prices, such as final QC. */
   summary_group: z.enum(SUMMARY_GROUPS).nullable(),
-  /** False for a not-priced step: it can't have a price, and runs in every workflow it is part of. */
+  /** False for a not-priced step: it can't have a price; whether it runs is up to each workflow step's run rule. */
   priced: z.boolean(),
   /**
    * A step type that is turned off can't be in workflow steps. A step can only be turned off once no current

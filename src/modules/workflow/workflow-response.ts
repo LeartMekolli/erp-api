@@ -140,7 +140,7 @@ export const workflowStepTypeSchema = z.strictObject({
   id: z.uuid(),
   key: z.string(),
   name: z.string(),
-  /** False until Pricing gives it a summary group; a step nobody prices runs in every workflow that has it. */
+  /** False until Pricing gives it a summary group; whether a step runs is up to its run rule. */
   priced: z.boolean(),
   /**
    * A step type that is turned off can't be in workflow steps. A step can only be turned off once no current

@@ -942,7 +942,8 @@ async function workflowOf(tx: Prisma.TransactionClient, rows: Quote[]): Promise<
   for (const row of rows) {
     const version = byVersion.get(row.workflowVersionId);
     if (!version) {
-      throw new Error(`Quote ${row.id} has no workflow version`);
+      // The foreign key keeps a quote's version; only a broken database gets here.
+      throw new InternalServerErrorException(`Quote ${row.id} has no workflow version`);
     }
     const steps = new Map(version.steps.map((step) => [step.id, step]));
     views.set(row.id, {

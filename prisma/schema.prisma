@@ -1141,6 +1141,8 @@ model Quote {
   @@index([tenantId, customerId])
   @@index([tenantId, partnerId])
   @@index([tenantId, parentQuoteId])
+  // For the foreign key to the version the quote was priced on.
+  @@index([tenantId, workflowVersionId])
   @@map("quote")
 }
 
@@ -1355,7 +1357,8 @@ model WorkOrderGroup {
   // (Customers 2 spec, goal 17). Kept by PriorityService.rerank.
   queueRank         Int      @default(0) @map("queue_rank")
   // The workflow steps the group runs, when stepIdsKnown; false means every `always` step (an empty
-  // list can't say "unset": Prisma lists are never null).
+  // list can't say "unset": Prisma lists are never null). Every group now starts from a quote's steps
+  // (WorkOrdersService.startQuoted), so false is only a safeguard for a group started without them.
   stepIds           String[] @map("step_ids") @db.Uuid
   stepIdsKnown      Boolean  @default(false) @map("step_ids_known")
   parentGroupId     String?  @map("parent_group_id") @db.Uuid

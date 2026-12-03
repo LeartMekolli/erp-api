@@ -130,7 +130,7 @@ export interface PricingSeedCounts {
  * that already exists (by key, by step and material) is left as it is.
  */
 export async function seedPricing(prisma: PrismaService, tenantId: string): Promise<PricingSeedCounts> {
-  const created: PricingSeedCounts = { stepTypes: 0, stepPrices: 0,tiers: 0, groups: 0, speeds: 0 };
+  const created: PricingSeedCounts = { stepTypes: 0, stepPrices: 0, tiers: 0, groups: 0, speeds: 0 };
 
   await prisma.inTenant(tenantId, async (tx) => {
     const stepIds = new Map<string, string>();

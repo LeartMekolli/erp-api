@@ -399,11 +399,14 @@ export class WorkflowsService {
 
   async setCategory(auth: TenantAuth, categoryId: string, workflowId: string): Promise<CategoryWorkflowResponse> {
     return this.prisma.inTenant(auth.tenantId, async (tx) => {
+      // Locked so the workflow it moves off is still the one checked, whoever assigns at the same time.
+      await tx.$queryRaw`SELECT id FROM category WHERE id = ${categoryId}::uuid FOR UPDATE`;
       const category = await tx.category.findUnique({ where: { id: categoryId }, select: { workflowId: true } });
       if (!category) {
         throw new NotFoundException('Category not found');
       }
       await this.find(tx, workflowId);
+      await this.lockWorkflows(tx, [category.workflowId, workflowId]);
       this.requirePricingWrite(auth, await this.runnableSteps(tx, category.workflowId), await this.runnableSteps(tx, workflowId));
       await tx.category.update({ where: { id: categoryId }, data: { workflowId } });
       await this.record(tx, auth, { type: 'category_workflow', id: categoryId }, { workflow_id: category.workflowId }, {
@@ -419,8 +422,10 @@ export class WorkflowsService {
 
   async setProduct(auth: TenantAuth, productId: string, workflowId: string): Promise<ProductWorkflowResponse> {
     return this.prisma.inTenant(auth.tenantId, async (tx) => {
+      await this.lockProduct(tx, productId);
       const before = await this.productView(tx, productId);
       await this.find(tx, workflowId);
+      await this.lockWorkflows(tx, [before.workflow?.id ?? null, workflowId]);
       this.requirePricingWrite(auth, await this.runnableSteps(tx, before.workflow?.id ?? null), await this.runnableSteps(tx, workflowId));
       await tx.product.update({ where: { id: productId }, data: { workflowId } });
       const after = await this.productView(tx, productId);
@@ -432,8 +437,10 @@ export class WorkflowsService {
   /** The product goes back to its category's workflow. */
   async clearProduct(auth: TenantAuth, productId: string): Promise<void> {
     await this.prisma.inTenant(auth.tenantId, async (tx) => {
+      await this.lockProduct(tx, productId);
       const before = await this.productView(tx, productId);
       const owner = await tx.product.findUnique({ where: { id: productId }, select: { category: { select: { workflowId: true } } } });
+      await this.lockWorkflows(tx, [before.workflow?.id ?? null, owner?.category.workflowId ?? null]);
       this.requirePricingWrite(
         auth,
         await this.runnableSteps(tx, before.workflow?.id ?? null),
@@ -442,6 +449,28 @@ export class WorkflowsService {
       await tx.product.update({ where: { id: productId }, data: { workflowId: null } });
       await this.record(tx, auth, { type: 'product_workflow', id: productId }, before, await this.productView(tx, productId));
     });
+  }
+
+  /**
+   * Locks a product, then its category, so its effective workflow (own, else the category's) can't
+   * change under an assignment's pricing check. Always product before category, as every caller does.
+   */
+  private async lockProduct(tx: Prisma.TransactionClient, productId: string): Promise<void> {
+    const rows = await tx.$queryRaw<{ category_id: string }[]>`SELECT category_id FROM product WHERE id = ${productId}::uuid FOR UPDATE`;
+    if (rows.length > 0) {
+      await tx.$queryRaw`SELECT id FROM category WHERE id = ${rows[0].category_id}::uuid FOR SHARE`;
+    }
+  }
+
+  /**
+   * Holds off new versions of the workflows an assignment compares until it commits: a step save
+   * takes the workflow FOR UPDATE (setSteps). Locked in id order so two assignments can't deadlock.
+   */
+  private async lockWorkflows(tx: Prisma.TransactionClient, workflowIds: (string | null)[]): Promise<void> {
+    const ids = [...new Set(workflowIds.filter((id): id is string => id !== null))].sort();
+    for (const id of ids) {
+      await tx.$queryRaw`SELECT id FROM workflow WHERE id = ${id}::uuid FOR SHARE`;
+    }
   }
 
   /** The steps of a workflow's latest version as the run rules read them; none for no workflow or no version. */
