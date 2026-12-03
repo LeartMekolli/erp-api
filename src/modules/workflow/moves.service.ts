@@ -8,7 +8,7 @@ import type { TenantAuth } from '../identity/auth-context';
 import { WAITING_FOR_PAYMENT, waitingGroupIds } from '../orders/payment-hold';
 import { keySchema } from '../pricing/decimals';
 import type { WorkflowStepRow } from './coverage';
-import { pathFor } from './path';
+import { pathFor } from './applicable-steps';
 import { drawsAt, ensureDraw, historiesOf, lockDraws, mustInspect } from './sampling';
 import { assertSkills } from './step-skills';
 import { groupsWaitingForParts } from './holds';
@@ -17,7 +17,7 @@ import type { GateStep, MoveProblem } from './qc-gate';
 import type { MoveResponse, WorkOrderStatus } from './work-order-response';
 import { OUTCOMES } from './workflow-config';
 import type { Outcome, StepConfig } from './workflow-config';
-import { chainOf, pieceInclude, stepsForPath, toWorkOrder } from './work-orders.service';
+import { pieceInclude, stepIdsOf, stepsForPath, toWorkOrder } from './work-orders.service';
 
 /** Limits per move (Workflow/QC plan). */
 export const MAX_PIECES_PER_MOVE = 1_000;
@@ -321,7 +321,7 @@ export class MovesService {
       const paths = new Map<string, string[]>();
       const pathOf = (piece: (typeof pieces)[number]) => {
         if (!paths.has(piece.groupId)) {
-          paths.set(piece.groupId, pathFor(stepsForPath(steps), chainOf(piece.group)));
+          paths.set(piece.groupId, pathFor(stepsForPath(steps), stepIdsOf(piece.group)));
         }
         return paths.get(piece.groupId)!;
       };

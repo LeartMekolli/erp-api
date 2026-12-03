@@ -11,8 +11,8 @@ import { notWaitingForPayment } from '../../orders/payment-hold';
 import { DEFAULT_CALENDAR } from '../../orders/place-order';
 import { SettingsService } from '../../settings/settings.service';
 import type { DoneBy } from '../partner-steps';
-import { pathFor } from '../path';
-import { chainOf, stepsForPath } from '../work-orders.service';
+import { pathFor } from '../applicable-steps';
+import { stepIdsOf, stepsForPath } from '../work-orders.service';
 import { byPriority, planWork } from './plan';
 import type { PlanGroup, PlannedWork } from './plan';
 import type { PlanQuery, SetCapacity, StepCapacitiesResponse, StepCapacityResponse, StepPlanResponse } from './planning-response';
@@ -165,7 +165,7 @@ export class PlanningService {
       const promised =
         ofOrder?.promisedOn.toISOString().slice(0, 10) ?? (row.sourceType === 'claim_line' ? (await groupPromise(tx, row.id, calendar)).promised : null);
       if (!promised) continue;
-      const path = pathFor(stepsForPath(steps.filter((step) => step.versionId === row.workflowVersionId)), chainOf(row));
+      const path = pathFor(stepsForPath(steps.filter((step) => step.versionId === row.workflowVersionId)), stepIdsOf(row));
       const at = row.workOrders.map((piece) => (piece.currentStepId ? path.indexOf(piece.currentStepId) : -1)).filter((index) => index >= 0);
       if (at.length === 0) continue;
       const from = Math.min(...at);

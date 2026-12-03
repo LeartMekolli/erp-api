@@ -105,11 +105,12 @@ describe('orders: progress emails', () => {
         key: 'polishing',
         name: 'Polishing',
         step_type_id: steps.polishing,
+        runs: { when: 'not_chosen', option_value_ids: [cast.v.raw] },
         defects: [{ defect_id: defects.porosity, outcome: 'rework', rework_to: (castingStep as { key: string }).key }],
         rework_targets: [(castingStep as { key: string }).key],
         customer: { visible: true, name: 'Finishing' },
       },
-      { key: 'plating', name: 'Plating', step_type_id: steps.plating },
+      { key: 'plating', name: 'Plating', step_type_id: steps.plating, runs: { when: 'chosen', option_value_ids: [cast.v.gold] } },
       { key: 'packing', name: 'Packing', step_type_id: cast.workflow.notPriced.packing },
     ];
     const rings = await staff

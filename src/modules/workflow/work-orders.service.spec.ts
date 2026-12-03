@@ -30,10 +30,11 @@ describe('starting a quote', () => {
   });
 
   describe('inside a caller’s transaction', () => {
-    /** A quote that lapsed an hour ago, for a product with no workflow, so a start stops at the workflow. */
+    /** A quote that lapsed an hour ago, with no workflow version, so a start stops there. */
     const lapsed = {
       id: 'quote',
       productId: 'product',
+      workflowVersionId: null,
       partnerId: null,
       quantity: 10,
       expiresAt: new Date(Date.now() - 3_600_000),
@@ -55,10 +56,10 @@ describe('starting a quote', () => {
 
     it("leaves an order line's quote expiry to the order, which checked it when it was placed", async () => {
       const tx = transaction();
-      // Past the expiry check: it stops at the next one, the product's workflow.
+      // Past the expiry check: it stops at the next one, a quote that kept no workflow version.
       await expect(
         service.startQuoted(tx as unknown as Prisma.TransactionClient, auth, lapsed, { type: 'order_line', id: 'line' }),
-      ).rejects.toThrow(new ConflictException('The product has no workflow'));
+      ).rejects.toThrow(new ConflictException('Quote again to start production: this quote predates workflow versions on quotes'));
       // An order line is looked up as the source, never the quote.
       expect(tx.workOrderGroup.findFirst).toHaveBeenCalledWith({ where: { sourceType: 'order_line', sourceId: 'line' } });
     });

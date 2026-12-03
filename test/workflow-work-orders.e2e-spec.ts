@@ -202,15 +202,16 @@ describe('workflow: starting work orders from a quote', () => {
     await tenant.owner.post('/workflow/groups', { quote_id: 'not-a-uuid' }).expect(400);
   });
 
-  it('refuses to start when the workflow has lost a step the quote priced', async () => {
+  it("starts on the quote's version, not a newer one", async () => {
     const tenant = await freshTenant();
-    const quoteId = await quote(tenant);
+    const quoteId = await quote(tenant, 'gold_plated', 2);
     const { setup } = tenant;
-    const short = (
-      (await tenant.owner.post('/workflow/workflows', { key: 'short', name: 'Short' }).expect(201)).body as { id: string }
-    ).id;
+    const versionOne = await prisma.inTenant(tenant.id, (tx) =>
+      tx.workflowVersion.findFirstOrThrow({ where: { workflowId: setup.workflow.workflowId, number: 1 } }),
+    );
+    // Version 2 drops plating (and everything after casting).
     await tenant.owner
-      .put(`/workflow/workflows/${short}/steps`, {
+      .put(`/workflow/workflows/${setup.workflow.workflowId}/steps`, {
         steps: [
           { key: 'print_pattern', name: 'Print pattern', step_type_id: setup.steps.printPattern },
           { key: 'casting_tree', name: 'Casting tree', step_type_id: setup.steps.castingTree },
@@ -218,11 +219,14 @@ describe('workflow: starting work orders from a quote', () => {
         ],
       })
       .expect(200);
-    await tenant.owner.put(`/workflow/products/${setup.productId}/workflow`, { workflow_id: short }).expect(200);
 
-    const refused = await tenant.owner.post('/workflow/groups', { quote_id: quoteId }).expect(409);
-    expect(JSON.stringify(refused.body)).toContain('polishing');
-    expect(await prisma.inTenant(tenant.id, (tx) => tx.workOrder.count())).toBe(0);
+    const started = await tenant.owner.post('/workflow/groups', { quote_id: quoteId }).expect(201);
+    const group = started.body as Group;
+    expect(group.workflow.version).toBe(1);
+    expect(group.steps.map((step) => step.key)).toContain('plating');
+    const row = await prisma.inTenant(tenant.id, (tx) => tx.workOrderGroup.findUniqueOrThrow({ where: { id: group.id } }));
+    expect(row.workflowVersionId).toBe(versionOne.id);
+    expect(row.stepIdsKnown).toBe(true);
   });
 
   it('keeps work orders to staff and to the workspace', async () => {

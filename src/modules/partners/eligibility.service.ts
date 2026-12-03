@@ -5,8 +5,8 @@ import type { WorkOrderGroup } from '../../generated/prisma/client';
 import { QuotesService } from '../pricing/quotes.service';
 import type { QuotedJob } from '../pricing/quotes.service';
 import type { WorkflowStepRow } from '../workflow/coverage';
-import { pathFor } from '../workflow/path';
-import { chainOf, stepsForPath } from '../workflow/work-orders.service';
+import { pathFor } from '../workflow/applicable-steps';
+import { stepIdsOf, stepsForPath } from '../workflow/work-orders.service';
 import { eligible } from './eligibility';
 import type { JobFacts, PartnerFacts } from './eligibility';
 import type { EligiblePartnersResponse } from './partner-response';
@@ -46,7 +46,7 @@ async function pathsOf(tx: Tx, groups: WorkOrderGroup[]) {
     where: { versionId: { in: [...new Set(groups.map((group) => group.workflowVersionId))] } },
     include: { stepType: true },
   });
-  return { steps, path: (group: WorkOrderGroup) => pathFor(stepsForPath(steps.filter((step) => step.versionId === group.workflowVersionId)), chainOf(group)) };
+  return { steps, path: (group: WorkOrderGroup) => pathFor(stepsForPath(steps.filter((step) => step.versionId === group.workflowVersionId)), stepIdsOf(group)) };
 }
 
 /**

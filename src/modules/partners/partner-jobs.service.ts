@@ -11,12 +11,12 @@ import { needsToday } from '../orders/needs-today';
 import { notWaitingForPayment } from '../orders/payment-hold';
 import { SettingsService } from '../settings/settings.service';
 import type { WorkflowStepRow } from '../workflow/coverage';
-import { pathFor } from '../workflow/path';
+import { pathFor } from '../workflow/applicable-steps';
 import { groupProgress, inRework, stepTotals } from '../workflow/progress';
 import type { MoveFacts } from '../workflow/progress';
 import { toInspect } from '../workflow/sampling';
 import type { StepConfig } from '../workflow/workflow-config';
-import { chainOf, stepsForPath } from '../workflow/work-orders.service';
+import { stepIdsOf, stepsForPath } from '../workflow/work-orders.service';
 import { liveOpen } from './eligibility.service';
 import { jobSummaryOf } from './job-summary-response';
 import {
@@ -48,8 +48,8 @@ const ACCEPTED: Prisma.JobAssignmentWhereInput = { status: 'accepted' };
 /**
  * The groups, of those given or of the partner's accepted jobs, with an active piece the partner still has
  * work on: at a partner step, or with one later on its path (`stageOf`'s `yours` or `not_yet`). The path is
- * as `pathFor` decides: a priced step runs only when the group's chain names its step type, or there is no
- * chain. One query, whatever the number of jobs.
+ * as `pathFor` decides: a step runs when the group's step ids name it, or, when it kept none, when it is an
+ * `always` step. One query, whatever the number of jobs.
  */
 export async function openForPartner(tx: Tx, scope: { groupIds: string[] } | { partnerId: string }): Promise<Set<string>> {
   if ('groupIds' in scope && scope.groupIds.length === 0) return new Set();
@@ -65,7 +65,7 @@ export async function openForPartner(tx: Tx, scope: { groupIds: string[] } | { p
       AND EXISTS (
         SELECT 1 FROM workflow_step s
         WHERE s.version_id = g.workflow_version_id AND s.done_by = 'partner' AND s.position >= cur.position
-          AND (NOT s.priced OR g.chain_step_type_ids IS NULL OR g.chain_step_type_ids @> to_jsonb(s.step_type_id::text))
+          AND (CASE WHEN g.step_ids_known THEN s.id = ANY(g.step_ids) ELSE s.runs = 'always' END)
       )`;
   return new Set(rows.map((row) => row.group_id));
 }
@@ -253,7 +253,7 @@ export class PartnerJobsService {
         step: piece.currentStep,
         to_inspect: inspect.get(piece.id) ?? null,
         in_rework: piece.status === 'active' && inRework(history) !== null,
-        path: pathFor(stepsForPath(steps), chainOf(piece.group)).map((id) => ({ key: byId.get(id)!.key, name: byId.get(id)!.name })),
+        path: pathFor(stepsForPath(steps), stepIdsOf(piece.group)).map((id) => ({ key: byId.get(id)!.key, name: byId.get(id)!.name })),
         history: history.map((row) => toPartnerTransition(auth, row)),
       };
     });
@@ -386,7 +386,7 @@ export function versionSteps(tx: Tx, group: WorkOrderGroup): Promise<WorkflowSte
 /** Every step on the group's path, in order; `steps` are those of the group's version. */
 export function pathOf(steps: WorkflowStepRow[], group: WorkOrderGroup): WorkflowStepRow[] {
   const stepById = new Map(steps.map((step) => [step.id, step]));
-  return pathFor(stepsForPath(steps), chainOf(group)).map((id) => stepById.get(id)!);
+  return pathFor(stepsForPath(steps), stepIdsOf(group)).map((id) => stepById.get(id)!);
 }
 
 /** The partner's steps on the group's path, in path order. */
