@@ -23,6 +23,21 @@ export const workflowStepResponseSchema = z.strictObject({
   name: z.string(),
   /** `priced` is as it was when this version was made: it decides the paths of pieces on this version. */
   step_type: z.strictObject({ id: z.uuid(), key: z.string(), name: z.string(), priced: z.boolean() }),
+  /** When the step runs: always, or only when (`chosen`) or unless (`not_chosen`) one of the option values is picked; by option name, then value name. */
+  runs: z.union([
+    z.strictObject({ when: z.literal('always') }),
+    z.strictObject({
+      when: z.enum(['chosen', 'not_chosen']),
+      option_values: z.array(
+        z.strictObject({
+          id: z.uuid(),
+          key: z.string(),
+          name: z.string(),
+          option: z.strictObject({ id: z.uuid(), key: z.string(), name: z.string() }),
+        }),
+      ),
+    }),
+  ]),
   checklist: z.array(checklistItemSchema),
   defects: z.array(
     z.strictObject({

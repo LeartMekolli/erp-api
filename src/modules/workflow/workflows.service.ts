@@ -9,6 +9,7 @@ import { conflictOnDuplicate, keySchema } from '../pricing/decimals';
 import { freeKeyFromName } from '../pricing/key-from-name';
 import { stepTypeKeyFor } from '../pricing/step-types.service';
 import type { WorkflowStepRow } from './coverage';
+import { toRunRule, toRunsColumn } from './applicable-steps';
 import { payoutStepId } from './partner-steps';
 import type { DoneBy } from './partner-steps';
 import { assertStepTypeNameFree, toWorkflowStepType } from './step-type-names';
@@ -44,7 +45,8 @@ export const updateWorkflowStepTypeSchema = z
   .refine((input) => input.name !== undefined || input.active !== undefined, { message: 'Send a name or active' });
 
 /** A step with its instructions file, as `versionInclude` reads it. */
-type StepWithSop = WorkflowStepRow & { sopFileVersion: (FileVersion & { file: FileRow }) | null };
+type StepOptionRow = Prisma.WorkflowStepOptionGetPayload<{ include: { optionValue: { include: { group: true } } } }>;
+type StepWithSop = WorkflowStepRow & { sopFileVersion: (FileVersion & { file: FileRow }) | null; options: StepOptionRow[] };
 type VersionRow = WorkflowVersion & { steps: StepWithSop[] };
 
 /** What `usageOf` needs of a workflow row. */
@@ -304,7 +306,8 @@ export class WorkflowsService {
       const version = await tx.workflowVersion.create({
         data: { workflowId: id, number: (latest?.number ?? 0) + 1, createdByUserId: auth.userId },
       });
-      await tx.workflowStep.createMany({
+      const stepRows = await tx.workflowStep.createManyAndReturn({
+        select: { id: true, key: true },
         data: input.steps.map((step, position) => {
           const config: StepConfig = {
             checklist: step.checklist,
@@ -323,12 +326,21 @@ export class WorkflowsService {
             name: step.name,
             stepTypeId: step.step_type_id,
             priced: priced.has(step.step_type_id),
+            runs: toRunsColumn(step.runs.when === 'always' ? { when: 'always' } : { when: step.runs.when, optionValueIds: step.runs.option_value_ids }),
             doneBy: doneBy.get(step.key)!,
             config: config as Prisma.InputJsonValue,
             sopFileVersionId: step.sop_file_version_id,
             expectedMinutes: step.expected_minutes,
           };
         }),
+      });
+      const stepIds = new Map(stepRows.map((row) => [row.key, row.id]));
+      await tx.workflowStepOption.createMany({
+        data: input.steps.flatMap((step) =>
+          step.runs.when === 'always'
+            ? []
+            : step.runs.option_value_ids.map((optionValueId) => ({ stepId: stepIds.get(step.key)!, optionValueId })),
+        ),
       });
       if (input.payout_step !== undefined) {
         // The schema has checked it names a partner step of these steps.
@@ -472,6 +484,22 @@ export class WorkflowsService {
     if (unfit.length > 0) {
       throw new BadRequestException({ message: unfit.map((error) => error.message).join('; '), errors: unfit });
     }
+    const optionValueIds = [...new Set(input.steps.flatMap((step) => (step.runs.when === 'always' ? [] : step.runs.option_value_ids)))];
+    const found = new Set(
+      (await tx.optionValue.findMany({ where: { id: { in: optionValueIds } }, select: { id: true } })).map((value) => value.id),
+    );
+    const unknown = input.steps.flatMap((step, stepAt) =>
+      step.runs.when === 'always'
+        ? []
+        : step.runs.option_value_ids.flatMap((valueId, valueAt) =>
+            found.has(valueId)
+              ? []
+              : [{ path: `steps.${stepAt}.runs.option_value_ids.${valueAt}`, message: `${step.name} runs on an option value that doesn't exist` }],
+          ),
+    );
+    if (unknown.length > 0) {
+      throw new BadRequestException({ message: unknown.map((error) => error.message).join('; '), errors: unknown });
+    }
   }
 
   /**
@@ -551,8 +579,35 @@ export class WorkflowsService {
 }
 
 const versionInclude = {
-  steps: { include: { stepType: true, sopFileVersion: { include: { file: true } } }, orderBy: { position: 'asc' } },
+  steps: {
+    include: {
+      stepType: true,
+      sopFileVersion: { include: { file: true } },
+      options: { include: { optionValue: { include: { group: true } } } },
+    },
+    orderBy: { position: 'asc' },
+  },
 } as const;
+
+function toRuns(step: StepWithSop): WorkflowStepResponse['runs'] {
+  const rule = toRunRule(
+    step.runs,
+    step.options.map((option) => option.optionValueId),
+  );
+  if (rule.when === 'always') return { when: 'always' };
+  const values = step.options
+    .map((option) => option.optionValue)
+    .sort((a, b) => a.group.name.localeCompare(b.group.name) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  return {
+    when: rule.when,
+    option_values: values.map((value) => ({
+      id: value.id,
+      key: value.key,
+      name: value.name,
+      option: { id: value.group.id, key: value.group.key, name: value.group.name },
+    })),
+  };
+}
 
 function toSummary(row: UsageRow): WorkflowSummaryResponse {
   return { id: row.id, key: row.key, name: row.name, version: row.versions[0]?.number ?? null, ...usageOf(row) };
@@ -579,6 +634,7 @@ function toStep(
     key: step.key,
     name: step.name,
     step_type: { id: step.stepType.id, key: step.stepType.key, name: step.stepType.name, priced: step.priced },
+    runs: toRuns(step),
     checklist: config.checklist,
     defects: config.defects.map((defect) => ({
       defect_id: defect.defect_id,

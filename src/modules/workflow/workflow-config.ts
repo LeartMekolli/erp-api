@@ -68,10 +68,26 @@ const customerSchema = z
   ])
   .default({ visible: false });
 
+/** When a step runs: always, or only when (`chosen`) or unless (`not_chosen`) any of the option values is picked. */
+export const runsInputSchema = z
+  .discriminatedUnion('when', [
+    z.strictObject({ when: z.literal('always') }),
+    z.strictObject({
+      when: z.enum(['chosen', 'not_chosen']),
+      option_value_ids: z
+        .array(z.uuid())
+        .min(1)
+        .max(50)
+        .refine((ids) => new Set(ids).size === ids.length, 'an option value must not repeat'),
+    }),
+  ])
+  .default({ when: 'always' });
+
 export const workflowStepInputSchema = z.strictObject({
   key: keySchema,
   name: labelSchema,
   step_type_id: z.uuid(),
+  runs: runsInputSchema,
   checklist: z
     .array(checklistItemSchema)
     .max(50)

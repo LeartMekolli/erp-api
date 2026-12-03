@@ -1,5 +1,6 @@
 import type { PrismaService } from '../database/prisma.service';
 import type { Prisma } from '../generated/prisma/client';
+import { toRunsColumn } from '../modules/workflow/applicable-steps';
 import { workflowStepsSchema } from '../modules/workflow/workflow-config';
 import type { StepConfig } from '../modules/workflow/workflow-config';
 
@@ -85,8 +86,15 @@ const WORKFLOWS: Record<string, { key: string; name: string; steps: Record<strin
         fail: { min_photos: 1, comment_required: true },
         expected_minutes: '20',
         customer: { visible: true, name: 'Finishing' },
+        // Raw parts skip polishing; gold plating adds plating (option values by key, in the finish group).
+        runs: { when: 'not_chosen', option_values: ['raw'] },
       },
-      { key: 'plating', name: 'Plating', customer: { visible: true, name: 'Finishing' } },
+      {
+        key: 'plating',
+        name: 'Plating',
+        customer: { visible: true, name: 'Finishing' },
+        runs: { when: 'chosen', option_values: ['gold_plated'] },
+      },
       { ...finalQc, rework_targets: ['polishing'] },
       { key: 'packing', name: 'Packing' },
     ],
@@ -188,14 +196,30 @@ export async function seedWorkflows(
     const stepTypeIds = new Map(stepTypes.map((row) => [row.key, row.id]));
     const priced = new Set(stepTypes.filter((row) => row.summaryGroup !== null).map((row) => row.id));
 
+    const finishValues = new Map(
+      (await tx.optionValue.findMany({ where: { group: { key: 'finish' } }, select: { id: true, key: true } })).map((row) => [row.key, row.id]),
+    );
+
     for (const [categoryKey, workflow] of Object.entries(WORKFLOWS)) {
       const category = await tx.category.findFirst({ where: { key: categoryKey } });
       if (!category || (await tx.workflow.findFirst({ where: { key: workflow.key } }))) continue;
 
       // Keys and names become ids, then the steps are checked as the API would.
       const { steps } = workflowStepsSchema.parse({
-        steps: workflow.steps.map(({ required_skill, ...step }) => ({
+        steps: workflow.steps.map(({ required_skill, runs, ...step }) => ({
           ...step,
+          ...(runs
+            ? {
+                runs: {
+                  when: (runs as { when: string }).when,
+                  option_value_ids: (runs as { option_values: string[] }).option_values.map((key) => {
+                    const id = finishValues.get(key);
+                    if (!id) throw new Error(`The demo catalog has no finish value ${key}`);
+                    return id;
+                  }),
+                },
+              }
+            : {}),
           ...(required_skill ? { required_skill_id: skillIds.get(required_skill as string) } : {}),
           step_type_id: stepTypeIds.get(step.key as string),
           defects: ((step.defects ?? []) as { defect: string }[]).map(({ defect, ...rest }) => ({
@@ -206,7 +230,8 @@ export async function seedWorkflows(
       });
       const row = await tx.workflow.create({ data: { key: workflow.key, name: workflow.name } });
       const version = await tx.workflowVersion.create({ data: { workflowId: row.id, number: 1, createdByUserId: null } });
-      await tx.workflowStep.createMany({
+      const stepRows = await tx.workflowStep.createManyAndReturn({
+        select: { id: true, key: true },
         data: steps.map((step, position) => {
           const config: StepConfig = {
             checklist: step.checklist,
@@ -225,11 +250,20 @@ export async function seedWorkflows(
             name: step.name,
             stepTypeId: step.step_type_id,
             priced: priced.has(step.step_type_id),
+            runs: toRunsColumn(step.runs.when === 'always' ? { when: 'always' } : { when: step.runs.when, optionValueIds: step.runs.option_value_ids }),
             doneBy: step.done_by ?? 'partner',
             config: config as Prisma.InputJsonValue,
             expectedMinutes: step.expected_minutes,
           };
         }),
+      });
+      const stepIds = new Map(stepRows.map((row) => [row.key, row.id]));
+      await tx.workflowStepOption.createMany({
+        data: steps.flatMap((step) =>
+          step.runs.when === 'always'
+            ? []
+            : step.runs.option_value_ids.map((optionValueId) => ({ stepId: stepIds.get(step.key)!, optionValueId })),
+        ),
       });
       // The cast workflow's casting step carries an SOP, created only with the workflow.
       if (options.uploaderId && workflow.key === 'cast_metal') {
