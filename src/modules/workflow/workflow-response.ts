@@ -46,7 +46,8 @@ export const workflowStepResponseSchema = z.strictObject({
   key: z.string(),
   name: z.string(),
   /** `priced` is as it was when this version was made: it decides the paths of pieces on this version. */
-  step_type: z.strictObject({ id: z.uuid(), key: z.string(), name: z.string(), priced: z.boolean() }),
+  /** `description` is the step type's now, read live, not as it was when this version was made. */
+  step_type: z.strictObject({ id: z.uuid(), key: z.string(), name: z.string(), description: z.string().nullable(), priced: z.boolean() }),
   /** When the step runs: always, or only when (`chosen`) or unless (`not_chosen`) one of the option values is picked; by option name, then value name. */
   runs: z.union([
     z.strictObject({ when: z.literal('always') }),
@@ -68,6 +69,8 @@ export const workflowStepResponseSchema = z.strictObject({
       defect_id: z.uuid(),
       key: z.string(),
       name: z.string(),
+      /** The defect's description now, read live. */
+      description: z.string().nullable(),
       outcome: z.enum(OUTCOMES),
       rework_to: z.string().nullable(),
     }),

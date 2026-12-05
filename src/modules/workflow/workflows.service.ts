@@ -649,20 +649,21 @@ function usageOf(row: UsageRow): WorkflowUsage {
 function toStep(
   step: StepWithSop,
   config: StepConfig,
-  defects: Map<string, { key: string; name: string }>,
+  defects: Map<string, { key: string; name: string; description: string | null }>,
 ): WorkflowStepResponse {
   return {
     id: step.id,
     position: step.position,
     key: step.key,
     name: step.name,
-    step_type: { id: step.stepType.id, key: step.stepType.key, name: step.stepType.name, priced: step.priced },
+    step_type: { id: step.stepType.id, key: step.stepType.key, name: step.stepType.name, description: step.stepType.description, priced: step.priced },
     runs: toRuns(step),
     checklist: config.checklist,
     defects: config.defects.map((defect) => ({
       defect_id: defect.defect_id,
       key: defects.get(defect.defect_id)!.key,
       name: defects.get(defect.defect_id)!.name,
+      description: defects.get(defect.defect_id)!.description,
       outcome: defect.outcome,
       rework_to: defect.rework_to ?? null,
     })),

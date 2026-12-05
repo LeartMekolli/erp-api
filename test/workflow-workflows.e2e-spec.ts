@@ -196,6 +196,43 @@ describe('workflow: workflows, versions and assignment', () => {
     ]);
   });
 
+  it('shows the live descriptions of the step type and the defects of its steps', async () => {
+    const tenant = await freshTenant();
+    const ids = await setup(tenant);
+    await tenant.owner.put(`/workflow/step-types/${ids.types.polishing}`, { name: 'polishing', description: 'Polish to a mirror finish.' }).expect(200);
+    await tenant.owner.put(`/workflow/defects/${ids.defects.scratch}`, { name: 'scratch', description: 'A line on the surface.' }).expect(200);
+    await tenant.owner.put(`/workflow/workflows/${ids.workflowId}/steps`, castSteps(ids)).expect(200);
+
+    type Described = {
+      steps: { key: string; step_type: { description: string | null }; defects: { key: string; description: string | null }[] }[];
+    };
+    const polishing = (body: unknown) => (body as Described).steps.find((step) => step.key === 'polishing')!;
+    const casting = (body: unknown) => (body as Described).steps.find((step) => step.key === 'casting')!;
+
+    const workflow = await tenant.owner.get(`/workflow/workflows/${ids.workflowId}`).expect(200);
+    expectDocumented(workflowResponseSchema, workflow.body);
+    const current = (workflow.body as { current_version: unknown }).current_version;
+    expect(polishing(current).step_type.description).toBe('Polish to a mirror finish.');
+    expect(polishing(current).defects).toEqual([
+      expect.objectContaining({ key: 'porosity', description: null }),
+      expect.objectContaining({ key: 'scratch', description: 'A line on the surface.' }),
+    ]);
+    expect(casting(current).step_type.description).toBeNull();
+
+    const version = await tenant.owner.get(`/workflow/workflows/${ids.workflowId}/versions/1`).expect(200);
+    expectDocumented(workflowVersionResponseSchema, version.body);
+    expect(polishing(version.body).step_type.description).toBe('Polish to a mirror finish.');
+    expect(polishing(version.body).defects[1].description).toBe('A line on the surface.');
+
+    // Read live: a description replaced later shows on version 1, which is not copied.
+    await tenant.owner.put(`/workflow/step-types/${ids.types.polishing}`, { name: 'polishing', description: 'Polish by hand.' }).expect(200);
+    await tenant.owner.put(`/workflow/defects/${ids.defects.scratch}`, { name: 'scratch', description: 'A scratch you can feel.' }).expect(200);
+    const later = await tenant.owner.get(`/workflow/workflows/${ids.workflowId}/versions/1`).expect(200);
+    expectDocumented(workflowVersionResponseSchema, later.body);
+    expect(polishing(later.body).step_type.description).toBe('Polish by hand.');
+    expect(polishing(later.body).defects[1].description).toBe('A scratch you can feel.');
+  });
+
   it('says how big each workflow is and what uses it, on the list and on one workflow', async () => {
     const tenant = await freshTenant();
     const ids = await setup(tenant);

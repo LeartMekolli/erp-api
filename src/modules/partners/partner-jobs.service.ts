@@ -402,18 +402,20 @@ async function stepRules(tx: Tx, steps: WorkflowStepRow[], group: WorkOrderGroup
   const mine = partnerPath(steps, group).map((step) => ({ step, config: step.config as StepConfig }));
   const defectIds = [...new Set(mine.flatMap(({ config }) => config.defects.map((defect) => defect.defect_id)))];
   const defects = new Map(
-    (await tx.defect.findMany({ where: { id: { in: defectIds } }, select: { id: true, key: true, name: true } })).map((row) => [row.id, row]),
+    (await tx.defect.findMany({ where: { id: { in: defectIds } }, select: { id: true, key: true, name: true, description: true } })).map((row) => [row.id, row]),
   );
   const nameOf = new Map(steps.map((step) => [step.key, step.name]));
   return mine.map(({ step, config }) => ({
     key: step.key,
     name: step.name,
+    description: step.stepType.description,
     sop_file_version_id: step.sopFileVersionId,
     checklist: config.checklist,
     defects: config.defects.map((defect) => ({
       id: defect.defect_id,
       key: defects.get(defect.defect_id)!.key,
       name: defects.get(defect.defect_id)!.name,
+      description: defects.get(defect.defect_id)!.description,
       outcome: defect.outcome,
       rework_to: defect.rework_to ?? null,
     })),

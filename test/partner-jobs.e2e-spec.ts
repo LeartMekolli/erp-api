@@ -13,6 +13,8 @@ import {
   eligiblePartnersResponseSchema,
   jobAssignmentResponseSchema,
   jobHistoryResponseSchema,
+  partnerJobDetailResponseSchema,
+  partnerJobsResponseSchema,
 } from '../src/modules/partners/partner-response';
 import { measuredDesign } from './catalog-fixtures';
 import { expectDocumented } from './documented';
@@ -108,11 +110,11 @@ describe('partners: eligible partners, offers and assignments', () => {
     const metalworks = await partner('MetalWorks', [printPattern, castingTree, casting, polishing, finalQc, packing], '50');
     const printlab = await partner('PrintLab', [printPattern, castingTree, casting, finalQc, packing], '30');
 
-    const job = async () => {
+    const job = async (finish = 'polished') => {
       const quoted = await staff
         .post('/pricing/quotes', {
           product_id: cast.productId,
-          options: { material: 'silver_925', finish: 'polished' },
+          options: { material: 'silver_925', finish },
           size: { scale: '1.5' },
           file_version_id: cast.versionId,
           quantity: 10,
@@ -133,6 +135,9 @@ describe('partners: eligible partners, offers and assignments', () => {
       /** Every step of the cast line, for changing CastCo's capacity. */
       castLine: [printPattern, castingTree, casting, polishing, finalQc, packing],
       jobs: [await job(), await job(), await job()],
+      /** Another job, for a workflow version made later. */
+      newJob: job,
+      cast,
       castcoPerson: await partnerPerson(tenant.id, castco, 'member'),
       metalworksPerson: await partnerPerson(tenant.id, metalworks, 'member'),
     };
@@ -342,6 +347,53 @@ describe('partners: eligible partners, offers and assignments', () => {
     const racing = await Promise.all(rest.map((job) => offer(tenant, job.group, tenant.castco)));
     expect(racing.map((response) => response.status).sort()).toEqual([201, 409]);
     expect(await castcoOffers()).toBe(2);
+  });
+
+  it('a partner reads descriptions of its own steps only', async () => {
+    const tenant = await freshTenant();
+    const { polishing } = tenant.cast.steps;
+    const textOfStepType = "Only on A's job";
+    const textOfDefect = "Only on A's defect";
+    // Polishing and a step that only polished jobs run carry the descriptions; raw jobs skip both.
+    await tenant.staff.put(`/workflow/step-types/${polishing}`, { name: 'polishing', description: textOfStepType }).expect(200);
+    const bubble = ((await tenant.staff.post('/workflow/defects', { key: 'bubble', name: 'Bubble', description: textOfDefect }).expect(201)).body as {
+      id: string;
+    }).id;
+    await tenant.cast.workflow.setSteps([
+      {
+        key: 'buffing',
+        name: 'Buffing',
+        step_type_id: polishing,
+        runs: { when: 'not_chosen', option_value_ids: [tenant.cast.v.raw] },
+        defects: [{ defect_id: bubble, outcome: 'scrap' }],
+      },
+    ]);
+    const a = await tenant.newJob('polished');
+    const b = await tenant.newJob('raw');
+    // The fixture's partners offer polished only; MetalWorks takes raw jobs here too.
+    await tenant.staff
+      .put(`/partners/${tenant.metalworks}/offerings`, { option_value_ids: [tenant.cast.v.silver, tenant.cast.v.polished, tenant.cast.v.raw] })
+      .expect(200);
+    await offer(tenant, a.group, tenant.castco).expect(201);
+    await offer(tenant, b.group, tenant.metalworks).expect(201);
+
+    const own = await tenant.castcoPerson.get(`/partner-portal/partners/${tenant.castco}/jobs/${a.group}`).expect(200);
+    expectDocumented(partnerJobDetailResponseSchema, own.body);
+    const steps = (own.body as { steps: { key: string; description: string | null; defects: { key: string; description: string | null }[] }[] }).steps;
+    expect(steps.find((step) => step.key === 'polishing')!.description).toBe(textOfStepType);
+    const buffing = steps.find((step) => step.key === 'buffing')!;
+    expect(buffing.description).toBe(textOfStepType);
+    expect(buffing.defects).toEqual([expect.objectContaining({ key: 'bubble', description: textOfDefect })]);
+    expect(steps.find((step) => step.key === 'casting')!.description).toBeNull();
+
+    const other = await tenant.metalworksPerson.get(`/partner-portal/partners/${tenant.metalworks}/jobs/${b.group}`).expect(200);
+    expectDocumented(partnerJobDetailResponseSchema, other.body);
+    const list = await tenant.metalworksPerson.get(`/partner-portal/partners/${tenant.metalworks}/jobs`).expect(200);
+    expectDocumented(partnerJobsResponseSchema, list.body);
+    for (const text of [JSON.stringify(other.body), JSON.stringify(list.body)]) {
+      expect(text).not.toContain(textOfStepType);
+      expect(text).not.toContain(textOfDefect);
+    }
   });
 
   it('refuses a job with nothing for a partner to do', async () => {
