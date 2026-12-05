@@ -8,10 +8,10 @@ import { PrismaService } from '../src/database/prisma.service';
 import { AccessTokenService } from '../src/modules/identity/access-token.service';
 import {
   stepTypeInUseResponseSchema,
+  stepTypeDetailSchema,
   stepTypeNameTakenResponseSchema,
   workflowSkillSchema,
   workflowStepTypeListItemSchema,
-  workflowStepTypeSchema,
 } from '../src/modules/workflow/workflow-response';
 import { expectDocumented } from './documented';
 import { createTestTenant, createTestUser, deleteTestTenants } from './factories';
@@ -71,7 +71,7 @@ describe('workflow: renaming step types', () => {
     const polishing = (await editor.post('/workflow/step-types', { name: 'Polishing' }).expect(201)).body as { id: string };
 
     const renamed = await editor.patch(`/workflow/step-types/${casting.id}`, { name: 'Lost-wax casting' }).expect(200);
-    expectDocumented(workflowStepTypeSchema, renamed.body);
+    expectDocumented(stepTypeDetailSchema, renamed.body);
     expect(renamed.body).toMatchObject({ id: casting.id, key: 'casting', name: 'Lost-wax casting', active: true });
 
     const taken = await editor.patch(`/workflow/step-types/${polishing.id}`, { name: 'lost-wax CASTING' }).expect(409);
@@ -123,9 +123,11 @@ describe('workflow: renaming step types', () => {
         { workflow: { id: castParts, name: 'Cast parts' }, step: { key: 'casting', name: 'Casting' } },
         { workflow: { id: castParts, name: 'Cast parts' }, step: { key: 'recast', name: 'Recast' } },
       ],
+      step_types: [],
+      defects: [],
     });
     // Old versions don't count.
-    expect(usedBy(polishing)).toEqual({ workflows: [] });
+    expect(usedBy(polishing)).toEqual({ workflows: [], step_types: [], defects: [] });
     expect(usedBy(packing)).toMatchObject({
       workflows: [{ workflow: { id: finishing, name: 'Finishing' }, step: { key: 'packing', name: 'Packing' } }],
     });
@@ -155,14 +157,14 @@ describe('workflow: renaming step types', () => {
         workflows: [{ workflow: { id: workflowId, name: 'Cast parts' }, step: { key: 'casting', name: 'Casting' } }],
       },
     });
-    // `used_by` names workflows only.
+    // The refusal names workflows only, not the defaults that point here.
     expect(Object.keys((refused.body as { used_by: object }).used_by)).toEqual(['workflows']);
     expect(refused.body).toMatchObject({ detail: expect.stringContaining("is used by a workflow, so it can't be turned off") });
 
     // A new version without casting: nothing current uses it.
     await tenant.owner.put(steps, { steps: [{ key: 'polishing', name: 'Polishing', step_type_id: polishing }] }).expect(200);
     const off = await tenant.owner.patch(`/workflow/step-types/${casting}`, { active: false }).expect(200);
-    expectDocumented(workflowStepTypeSchema, off.body);
+    expectDocumented(stepTypeDetailSchema, off.body);
     expect(off.body).toMatchObject({ id: casting, active: false });
 
     type Row = { id: string; active: boolean };
@@ -222,8 +224,8 @@ describe('workflow: renaming step types', () => {
     expectDocumented(z.strictObject({ data: z.array(workflowSkillSchema) }), listed.body);
     expect(listed.body).toEqual({
       data: [
-        { id: casting, name: 'Casting', archived: true },
-        { id: welding, name: 'Welding', archived: false },
+        { id: casting, name: 'Casting', archived: true, used_by: { step_types: [] } },
+        { id: welding, name: 'Welding', archived: false, used_by: { step_types: [] } },
       ],
     });
 

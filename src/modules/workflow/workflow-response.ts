@@ -13,7 +13,31 @@ export const defectResponseSchema = z.strictObject({
 });
 export type DefectResponse = z.infer<typeof defectResponseSchema>;
 
+/** A step type, defect or skill named in a list, by name. */
+export const namedRefSchema = z.strictObject({ id: z.uuid(), key: z.string(), name: z.string() });
+export type NamedRef = z.infer<typeof namedRefSchema>;
+
+/** The step type a defect sends a rework to; `active` says whether it can still be picked. */
+export const reworkStepTypeRefSchema = namedRefSchema.extend({ active: z.boolean() });
+export type ReworkStepTypeRef = z.infer<typeof reworkStepTypeRefSchema>;
+
+/** A defect with what it fills in when added to a step; null `rework_to_step_type` is the same step (or no rework). */
+export const defectDetailSchema = defectResponseSchema.extend({
+  description: z.string().nullable(),
+  outcome: z.enum(OUTCOMES),
+  rework_to_step_type: reworkStepTypeRefSchema.nullable(),
+});
+export type DefectDetail = z.infer<typeof defectDetailSchema>;
+
 const evidenceResponseSchema = z.strictObject({ min_photos: z.number().int(), comment_required: z.boolean() });
+
+const customerResponseSchema = z.union([
+  z.strictObject({ visible: z.literal(false) }),
+  /** `email`: customers on a plan with progress emails hear once the order's pieces are done here. */
+  z.strictObject({ visible: z.literal(true), name: z.string(), email: z.boolean() }),
+]);
+
+const samplingResponseSchema = z.strictObject({ inspect: z.number().int(), of_every: z.number().int() }).nullable();
 
 export const workflowStepResponseSchema = z.strictObject({
   id: z.uuid(),
@@ -55,17 +79,13 @@ export const workflowStepResponseSchema = z.strictObject({
   /** The step's instructions file, by its name; null when the step has none. */
   sop: z.strictObject({ file_id: z.uuid(), file_version_id: z.uuid(), name: z.string() }).nullable(),
   expected_minutes: z.string().nullable(),
-  customer: z.union([
-    z.strictObject({ visible: z.literal(false) }),
-    /** `email`: customers on a plan with progress emails hear once the order's pieces are done here. */
-    z.strictObject({ visible: z.literal(true), name: z.string(), email: z.boolean() }),
-  ]),
+  customer: customerResponseSchema,
   /** A partner's step, or one the workspace does in-house. */
   done_by: z.enum(DONE_BY),
   /** The skill staff need to pass or fail pieces here; null when anyone who may move pieces may. */
   required_skill_id: z.uuid().nullable(),
   /** Inspect only `inspect` of every `of_every` pieces of a group; null when every piece is inspected. */
-  sampling: z.strictObject({ inspect: z.number().int(), of_every: z.number().int() }).nullable(),
+  sampling: samplingResponseSchema,
 });
 export type WorkflowStepResponse = z.infer<typeof workflowStepResponseSchema>;
 
@@ -166,16 +186,70 @@ export const stepTypeUsageSchema = z.strictObject({
 export type StepTypeUsage = z.infer<typeof stepTypeUsageSchema>;
 
 /** Where a defect is used: the steps of current workflow versions that list it. */
-export const defectUsageSchema = z.strictObject({ workflows: z.array(workflowUseSchema) });
+export const defectUsageSchema = z.strictObject({
+  workflows: z.array(workflowUseSchema),
+  /** The step types whose defaults allow the defect, by name. */
+  step_types: z.array(namedRefSchema),
+});
 export type DefectUsage = z.infer<typeof defectUsageSchema>;
 
+/** The skill a step type requires: an archived one is named too, since a step type may keep it. */
+export const skillRefSchema = z.strictObject({ id: z.uuid(), name: z.string(), archived: z.boolean() });
+export type SkillRef = z.infer<typeof skillRefSchema>;
+
 /** A skill a workflow step may require; archived ones are listed so a step that keeps one can show its name. */
-export const workflowSkillSchema = z.strictObject({ id: z.uuid(), name: z.string(), archived: z.boolean() });
+export const workflowSkillSchema = skillRefSchema.extend({
+  /** The step types whose defaults require the skill, by name. */
+  used_by: z.strictObject({ step_types: z.array(namedRefSchema) }),
+});
 export type WorkflowSkill = z.infer<typeof workflowSkillSchema>;
 
-/** A step type in the list, with where it is used. */
-export const workflowStepTypeListItemSchema = workflowStepTypeSchema.extend({ used_by: stepTypeUsageSchema });
+/** Where a step type is used in the list: workflows by current version, and the defaults that send a rework to it. */
+export const stepTypeListUsageSchema = stepTypeUsageSchema.extend({
+  /** The step types whose defaults send a defect's rework here. */
+  step_types: z.array(namedRefSchema),
+  /** The defects that send their rework here. */
+  defects: z.array(namedRefSchema),
+});
+export type StepTypeListUsage = z.infer<typeof stepTypeListUsageSchema>;
+
+/** A step type in the list, with a summary of its defaults and where it is used. */
+export const workflowStepTypeListItemSchema = workflowStepTypeSchema.extend({
+  description: z.string().nullable(),
+  done_by: z.enum(DONE_BY),
+  checks_count: z.number().int(),
+  defects_count: z.number().int(),
+  has_sop: z.boolean(),
+  used_by: stepTypeListUsageSchema,
+});
 export type WorkflowStepTypeListItem = z.infer<typeof workflowStepTypeListItemSchema>;
+
+/** A defect a step type allows by default; null `rework_to_step_type` is the same step, or no rework. */
+export const stepTypeDefectDetailSchema = z.strictObject({
+  defect: defectResponseSchema.extend({ description: z.string().nullable() }),
+  outcome: z.enum(OUTCOMES),
+  rework_to_step_type: reworkStepTypeRefSchema.nullable(),
+});
+export type StepTypeDefectDetail = z.infer<typeof stepTypeDefectDetailSchema>;
+
+/** A step type with every default a workflow step is filled in with when it is added (copied, never inherited). */
+export const stepTypeDetailSchema = workflowStepTypeSchema.extend({
+  description: z.string().nullable(),
+  done_by: z.enum(DONE_BY),
+  required_skill: skillRefSchema.nullable(),
+  expected_minutes: z.string().nullable(),
+  checklist: z.array(checklistItemSchema),
+  defects: z.array(stepTypeDefectDetailSchema),
+  pass: evidenceResponseSchema,
+  fail: evidenceResponseSchema,
+  customer: customerResponseSchema,
+  sampling: samplingResponseSchema,
+  sop_file_version_id: z.uuid().nullable(),
+  /** The step type's instructions file, by its name; null when it has none. */
+  sop: z.strictObject({ file_id: z.uuid(), file_version_id: z.uuid(), name: z.string() }).nullable(),
+  used_by: stepTypeListUsageSchema,
+});
+export type StepTypeDetail = z.infer<typeof stepTypeDetailSchema>;
 
 /** A step type's name is already another step type's, in any case: `step_type` is that one. */
 export const stepTypeNameTakenResponseSchema = z.strictObject({
@@ -211,7 +285,7 @@ export const defectNameTakenResponseSchema = z.strictObject({
 export type DefectNameTakenResponse = z.infer<typeof defectNameTakenResponseSchema>;
 
 /** A defect in the list, with where it is used. */
-export const defectListItemSchema = defectResponseSchema.extend({ used_by: defectUsageSchema });
+export const defectListItemSchema = defectDetailSchema.extend({ used_by: defectUsageSchema });
 export type DefectListItem = z.infer<typeof defectListItemSchema>;
 
 export const categoryWorkflowResponseSchema = z.strictObject({

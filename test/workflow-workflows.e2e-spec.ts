@@ -12,7 +12,7 @@ import {
   versionChangedResponseSchema,
   workflowResponseSchema,
   workflowStepTypeListItemSchema,
-  workflowStepTypeSchema,
+  stepTypeDetailSchema,
   workflowSummaryResponseSchema,
   workflowVersionResponseSchema,
 } from '../src/modules/workflow/workflow-response';
@@ -322,7 +322,7 @@ describe('workflow: workflows, versions and assignment', () => {
     ]);
 
     const created = await editor.post('/workflow/step-types', { name: 'Engraving' }).expect(201);
-    expectDocumented(workflowStepTypeSchema, created.body);
+    expectDocumented(stepTypeDetailSchema, created.body);
     expect(created.body).toMatchObject({ key: 'engraving', name: 'Engraving', priced: false });
     const engraving = (created.body as { id: string }).id;
     const priced = (await tenant.owner.get('/pricing/step-types').expect(200)).body as { data: { id: string; position: number; summary_group: string | null }[] };

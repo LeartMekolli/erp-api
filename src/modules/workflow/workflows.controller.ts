@@ -1,24 +1,19 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Put } from '@nestjs/common';
 import { z } from 'zod';
 import { ZodValidationPipe } from '../../common/validation/zod-validation.pipe';
 import { ApiDoc } from '../../docs/api-doc';
 import { CurrentTenant, CurrentUser } from '../identity/auth-context';
 import type { TenantAuth } from '../identity/auth-context';
 import { RequirePermission } from '../identity/route-markers';
-import { listStepTypesQuerySchema } from './step-type-names';
 import { workflowStepsSchema } from './workflow-config';
 import type { WorkflowStepsInput } from './workflow-config';
 import {
   categoryWorkflowResponseSchema,
   pricingPermissionRequiredResponseSchema,
   productWorkflowResponseSchema,
-  stepTypeInUseResponseSchema,
-  stepTypeNameTakenResponseSchema,
   versionChangedResponseSchema,
   workflowResponseSchema,
   workflowSkillSchema,
-  workflowStepTypeListItemSchema,
-  workflowStepTypeSchema,
   workflowSummaryResponseSchema,
   workflowVersionResponseSchema,
 } from './workflow-response';
@@ -27,19 +22,10 @@ import type {
   ProductWorkflowResponse,
   WorkflowResponse,
   WorkflowSkill,
-  WorkflowStepType,
-  WorkflowStepTypeListItem,
   WorkflowSummaryResponse,
   WorkflowVersionResponse,
 } from './workflow-response';
-import {
-  WorkflowsService,
-  assignWorkflowSchema,
-  createWorkflowSchema,
-  createWorkflowStepTypeSchema,
-  renameWorkflowSchema,
-  updateWorkflowStepTypeSchema,
-} from './workflows.service';
+import { WorkflowsService, assignWorkflowSchema, createWorkflowSchema, renameWorkflowSchema } from './workflows.service';
 
 const idSchema = z.uuid();
 const versionNumberSchema = z.coerce.number().int().min(1);
@@ -97,81 +83,17 @@ export class WorkflowsController {
   }
 
   @ApiDoc({
-    summary: 'Every step type a workflow step can be, by name, without pricing.',
-    description:
-      'For people who edit workflows; the pricing setup of each step type is under `/pricing/step-types`. ' +
-      '`used_by` says where each is used: the steps of the current version of each workflow (one entry per step). ' +
-      'Turned-off step types are left out unless `include_inactive=true`.',
-    query: listStepTypesQuerySchema,
-    response: z.strictObject({ data: z.array(workflowStepTypeListItemSchema) }),
-    errors: [400],
-  })
-  @RequirePermission('workflow.read')
-  @Get('step-types')
-  async stepTypes(
-    @CurrentTenant() tenantId: string,
-    @Query(new ZodValidationPipe(listStepTypesQuerySchema)) query: z.infer<typeof listStepTypesQuerySchema>,
-  ): Promise<{ data: WorkflowStepTypeListItem[] }> {
-    return { data: await this.workflows.stepTypes(tenantId, query.include_inactive === 'true') };
-  }
-
-  @ApiDoc({
     summary: 'Skills a step may require, by name, archived ones included.',
     description:
       'For people who edit workflows. An archived skill is marked `archived: true`: it can not be required by a ' +
-      'step again, but a step that already requires it keeps it. Holder counts are under `/skills`.',
+      'step again, but a step that already requires it keeps it. `used_by.step_types` lists the step types whose ' +
+      'defaults require the skill; archiving is never blocked by them. Holder counts are under `/skills`.',
     response: z.strictObject({ data: z.array(workflowSkillSchema) }),
   })
   @RequirePermission('workflow.read')
   @Get('skills')
   async skills(@CurrentTenant() tenantId: string): Promise<{ data: WorkflowSkill[] }> {
     return { data: await this.workflows.skills(tenantId) };
-  }
-
-  @ApiDoc({
-    summary: 'Create a step type from inside a workflow, by name only.',
-    description:
-      'The key is made from the name, the step type goes after the last one in position order, and it starts not ' +
-      'priced: Pricing gives it a summary group and a price later. A name a step type already has, in any case, ' +
-      'is a 409 `name_taken` with that `step_type`, to use instead.',
-    body: createWorkflowStepTypeSchema,
-    response: workflowStepTypeSchema,
-    errors: [400, { status: 409, schema: stepTypeNameTakenResponseSchema }],
-  })
-  @RequirePermission('workflow.write')
-  @Post('step-types')
-  createStepType(
-    @CurrentUser() auth: TenantAuth,
-    @Body(new ZodValidationPipe(createWorkflowStepTypeSchema)) body: z.infer<typeof createWorkflowStepTypeSchema>,
-  ): Promise<WorkflowStepType> {
-    return this.workflows.createStepType(auth, body);
-  }
-
-  @ApiDoc({
-    summary: 'Rename a step type, or turn it off or on.',
-    description:
-      "Renaming changes only the list's name, not the name each workflow gives its step. A name another step type has, " +
-      'in any case, is a 409 `name_taken` with that `step_type`; the same step type may change its own case. ' +
-      'Turning a step type off (`active: false`) is a 409 `in_use` with `used_by` while the current version of a ' +
-      'workflow uses it. A turned-off step type can not be added to workflow steps or partner capabilities; ' +
-      'a partner keeps a capability it has.',
-    body: updateWorkflowStepTypeSchema,
-    response: workflowStepTypeSchema,
-    errors: [
-      400,
-      404,
-      { status: 409, schema: stepTypeNameTakenResponseSchema },
-      { status: 409, schema: stepTypeInUseResponseSchema },
-    ],
-  })
-  @RequirePermission('workflow.write')
-  @Patch('step-types/:id')
-  updateStepType(
-    @CurrentUser() auth: TenantAuth,
-    @Param('id', new ZodValidationPipe(idSchema)) id: string,
-    @Body(new ZodValidationPipe(updateWorkflowStepTypeSchema)) body: z.infer<typeof updateWorkflowStepTypeSchema>,
-  ): Promise<WorkflowStepType> {
-    return this.workflows.updateStepType(auth, id, body);
   }
 
   @ApiDoc({

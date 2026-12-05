@@ -1,6 +1,6 @@
 import type { Prisma } from '../../generated/prisma/client';
-import type { DefectUsage, StepTypeUsage, WorkflowUse } from './workflow-response';
-import type { StepConfig } from './workflow-config';
+import type { DefectUsage, NamedRef, StepTypeUsage, WorkflowUse } from './workflow-response';
+import type { StepConfig, StepTypeConfig } from './workflow-config';
 
 export type { DefectUsage, StepTypeUsage } from './workflow-response';
 
@@ -68,14 +68,68 @@ export async function inactiveStepTypes(tx: Prisma.TransactionClient, ids: strin
 }
 
 /** Which current workflow steps list each defect (`config.defects`), by workflow name, then step position. */
-export async function defectUsage(tx: Prisma.TransactionClient): Promise<Map<string, DefectUsage>> {
-  const usage = new Map<string, DefectUsage>();
+export async function defectUsage(tx: Prisma.TransactionClient): Promise<Map<string, Pick<DefectUsage, 'workflows'>>> {
+  const usage = new Map<string, Pick<DefectUsage, 'workflows'>>();
   for (const step of await currentWorkflowSteps(tx)) {
     const defectIds = new Set((step.config.defects ?? []).map((defect) => defect.defect_id));
     for (const defectId of defectIds) {
       const entry = usage.get(defectId) ?? { workflows: [] };
       entry.workflows.push(useOf(step));
       usage.set(defectId, entry);
+    }
+  }
+  return usage;
+}
+
+/** Who points at what through step type and defect defaults; each list by name, then id. */
+export interface DefaultsUsage {
+  /** By defect id: the step types whose defaults allow it. */
+  defectStepTypes: Map<string, NamedRef[]>;
+  /** By step type id: the step types whose defaults send a defect's rework there. */
+  reworkStepTypes: Map<string, NamedRef[]>;
+  /** By step type id: the defects that send their rework there. */
+  reworkDefects: Map<string, NamedRef[]>;
+  /** By skill id: the step types whose defaults require it. */
+  skillStepTypes: Map<string, NamedRef[]>;
+}
+
+function addTo(map: Map<string, NamedRef[]>, id: string, ref: NamedRef): void {
+  const list = map.get(id);
+  if (list) {
+    list.push(ref);
+  } else {
+    map.set(id, [ref]);
+  }
+}
+
+/** The step type and defect defaults that point at defects, step types and skills. Two queries, however many rows. */
+export async function defaultsUsage(tx: Prisma.TransactionClient): Promise<DefaultsUsage> {
+  const stepTypes = await tx.stepType.findMany({ select: { id: true, key: true, name: true, requiredSkillId: true, config: true } });
+  const defects = await tx.defect.findMany({
+    where: { reworkStepTypeId: { not: null } },
+    select: { id: true, key: true, name: true, reworkStepTypeId: true },
+  });
+  const usage: DefaultsUsage = {
+    defectStepTypes: new Map(),
+    reworkStepTypes: new Map(),
+    reworkDefects: new Map(),
+    skillStepTypes: new Map(),
+  };
+  for (const stepType of [...stepTypes].sort(byName)) {
+    const ref = { id: stepType.id, key: stepType.key, name: stepType.name };
+    const listed = (stepType.config as unknown as StepTypeConfig).defects ?? [];
+    // A set each, so a step type naming a defect or a rework step twice shows once.
+    const defectIds = new Set(listed.map((defect) => defect.defect_id));
+    const reworkIds = new Set(listed.flatMap((defect) => (defect.rework_to_step_type_id ? [defect.rework_to_step_type_id] : [])));
+    defectIds.forEach((id) => addTo(usage.defectStepTypes, id, ref));
+    reworkIds.forEach((id) => addTo(usage.reworkStepTypes, id, ref));
+    if (stepType.requiredSkillId) {
+      addTo(usage.skillStepTypes, stepType.requiredSkillId, ref);
+    }
+  }
+  for (const defect of [...defects].sort(byName)) {
+    if (defect.reworkStepTypeId) {
+      addTo(usage.reworkDefects, defect.reworkStepTypeId, { id: defect.id, key: defect.key, name: defect.name });
     }
   }
   return usage;

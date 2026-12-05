@@ -7,15 +7,13 @@ import { FilesService } from '../files/files.service';
 import type { TenantAuth } from '../identity/auth-context';
 import { conflictOnDuplicate, keySchema } from '../pricing/decimals';
 import { freeKeyFromName } from '../pricing/key-from-name';
-import { stepTypeKeyFor } from '../pricing/step-types.service';
 import { runnable } from './coverage';
 import type { WorkflowStepRow } from './coverage';
 import { pricingChanges, toRunRule, toRunsColumn } from './applicable-steps';
 import type { RunnableStep, RunRule } from './applicable-steps';
 import { payoutStepId } from './partner-steps';
 import type { DoneBy } from './partner-steps';
-import { assertStepTypeNameFree, toWorkflowStepType } from './step-type-names';
-import { inactiveStepTypes, stepTypeUsage } from './step-type-usage';
+import { defaultsUsage, inactiveStepTypes } from './step-type-usage';
 import { runRuleOf } from './workflow-config';
 import type { StepConfig, WorkflowStepsInput } from './workflow-config';
 import type {
@@ -24,8 +22,6 @@ import type {
   WorkflowResponse,
   WorkflowSkill,
   WorkflowStepResponse,
-  WorkflowStepType,
-  WorkflowStepTypeListItem,
   WorkflowSummaryResponse,
   WorkflowUsage,
   WorkflowVersionResponse,
@@ -42,10 +38,6 @@ export const createWorkflowSchema = z.object({
 });
 export const renameWorkflowSchema = z.object({ name: nameSchema });
 export const assignWorkflowSchema = z.object({ workflow_id: z.uuid() });
-export const createWorkflowStepTypeSchema = z.object({ name: nameSchema });
-export const updateWorkflowStepTypeSchema = z
-  .object({ name: nameSchema.optional(), active: z.boolean().optional() })
-  .refine((input) => input.name !== undefined || input.active !== undefined, { message: 'Send a name or active' });
 
 /** A step with its instructions file, as `versionInclude` reads it. */
 type StepOptionRow = Prisma.WorkflowStepOptionGetPayload<{ include: { optionValue: { include: { group: true } } } }>;
@@ -63,10 +55,6 @@ const usageInclude = {
   _count: { select: { products: true } },
 } as const satisfies Prisma.WorkflowInclude;
 type UsageRow = Prisma.WorkflowGetPayload<{ include: typeof usageInclude }>;
-
-/** Step types go after the last one in position order, within what the pricing routes accept. */
-const STEP_POSITION_GAP = 10;
-const MAX_STEP_POSITION = 10_000;
 
 /** Workflows, their immutable versions, and which categories and products use them (D33, D34). */
 @Injectable()
@@ -159,93 +147,21 @@ export class WorkflowsService {
     });
   }
 
-  /** Every step type by name, for picking a workflow step's type, with where each is used; no position, summary group or prices. */
-  async stepTypes(tenantId: string, includeInactive = false): Promise<WorkflowStepTypeListItem[]> {
-    return this.prisma.inTenant(tenantId, async (tx) => {
-      const rows = await tx.stepType.findMany({
-        where: includeInactive ? {} : { active: true },
-        orderBy: [{ name: 'asc' }, { key: 'asc' }],
-      });
-      const usage = await stepTypeUsage(
-        tx,
-        rows.map((row) => row.id),
-      );
-      return rows.map((row) => ({ ...toWorkflowStepType(row), used_by: usage.get(row.id)! }));
-    });
-  }
-
-  /** Every skill by name, archived ones too, for picking or showing a step's required skill. */
+  /** Every skill by name, archived ones too, for picking or showing a step's required skill, with the step types that require it. */
   async skills(tenantId: string): Promise<WorkflowSkill[]> {
     return this.prisma.inTenant(tenantId, async (tx) => {
       const rows = await tx.skill.findMany({
         select: { id: true, name: true, archivedAt: true },
         orderBy: [{ name: 'asc' }, { id: 'asc' }],
       });
-      return rows.map((row) => ({ id: row.id, name: row.name, archived: row.archivedAt !== null }));
+      const defaults = await defaultsUsage(tx);
+      return rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        archived: row.archivedAt !== null,
+        used_by: { step_types: defaults.skillStepTypes.get(row.id) ?? [] },
+      }));
     });
-  }
-
-  /**
-   * A step type made from inside a workflow: its key from the name, after the last step type in position
-   * order, and not priced, so Pricing gives it a summary group and a price later. A name a step type
-   * already has, in any case, is a 409 `name_taken` naming that step type.
-   */
-  async createStepType(auth: TenantAuth, input: z.infer<typeof createWorkflowStepTypeSchema>): Promise<WorkflowStepType> {
-    try {
-      return await this.prisma.inTenant(auth.tenantId, async (tx) => {
-        // Takes the step type key lock first, so two creates of the same name can't both pass the name check.
-        const key = await stepTypeKeyFor(tx, auth.tenantId, input.name);
-        await assertStepTypeNameFree(tx, input.name);
-        const last = await tx.stepType.aggregate({ _max: { position: true } });
-        const position = Math.min((last._max.position ?? 0) + STEP_POSITION_GAP, MAX_STEP_POSITION);
-        const row = await tx.stepType.create({ data: { key, name: input.name, position, summaryGroup: null } });
-        await this.audit.record(tx, {
-          actor: { type: 'user', id: auth.userId },
-          action: 'pricing.changed',
-          subject: { type: 'step_type', id: row.id },
-          after: { id: row.id, key: row.key, name: row.name, position: row.position, summary_group: null, priced: false },
-        });
-        return toWorkflowStepType(row);
-      });
-    } catch (error) {
-      conflictOnDuplicate(error, 'Another step type took that name meanwhile');
-    }
-  }
-
-  /** Renames a step type, or turns it on or off. A workflow keeps the name it gave its step; only the list's name changes. */
-  async updateStepType(auth: TenantAuth, id: string, input: z.infer<typeof updateWorkflowStepTypeSchema>): Promise<WorkflowStepType> {
-    try {
-      return await this.prisma.inTenant(auth.tenantId, async (tx) => {
-        // Locked first: adding paths take it FOR SHARE, so none can add this step type while its use is read.
-        await tx.$queryRaw`SELECT id FROM step_type WHERE id = ${id}::uuid FOR UPDATE`;
-        const current = await tx.stepType.findUnique({ where: { id } });
-        if (!current) {
-          throw new NotFoundException('Step type not found');
-        }
-        if (input.name !== undefined) {
-          await assertStepTypeNameFree(tx, input.name, id);
-        }
-        if (input.active === false && current.active) {
-          const used = (await stepTypeUsage(tx, [id])).get(id)!;
-          if (Object.values(used).some((uses) => uses.length > 0)) {
-            throw new ConflictException({
-              code: 'in_use',
-              message: `${current.name} is used by a workflow, so it can't be turned off`,
-              used_by: used,
-            });
-          }
-        }
-        const row = await tx.stepType.update({ where: { id }, data: { name: input.name, active: input.active } });
-        const before = toWorkflowStepType(current);
-        const after = toWorkflowStepType(row);
-        if (before.name !== after.name || before.active !== after.active) {
-          await this.record(tx, auth, { type: 'step_type', id }, before, after);
-        }
-        return after;
-      });
-    } catch (error) {
-      conflictOnDuplicate(error, 'Another step type took that name meanwhile');
-    }
   }
 
   async version(tenantId: string, id: string, number: number): Promise<WorkflowVersionResponse> {
