@@ -7,7 +7,6 @@ import { configureApp } from '../src/bootstrap';
 import { ConfigService, createConfigService } from '../src/config/config.service';
 import { PrismaService } from '../src/database/prisma.service';
 import { Prisma } from '../src/generated/prisma/client';
-import { FakeMetalPriceProvider } from '../src/modules/catalog/price-feed/fake.provider';
 import { METAL_PRICE_PROVIDER } from '../src/modules/catalog/price-feed/metal-price-provider';
 import type { MetalPriceProvider } from '../src/modules/catalog/price-feed/metal-price-provider';
 import { PriceSnapshotHandler } from '../src/modules/catalog/price-feed/price-snapshot.handler';
@@ -17,17 +16,17 @@ import { createTestTenant, createTestUser, deleteTestTenants } from './factories
 /** Snapshots are platform-wide and outlive test runs, so this run prices a metal of its own. */
 const RUN_METAL = `testmetal_${randomBytes(4).toString('hex')}`;
 
-/** The fake provider plus this run's metal at 0.80 per gram, unless a test makes it fail. */
+/**
+ * Only this run's metal, at 0.80 per gram, unless a test makes it fail. Never the real metal names: their
+ * snapshots would reprice every workspace's feed materials, other suites' included.
+ */
 class SwitchableProvider implements MetalPriceProvider {
   readonly name = 'test';
   failing = false;
-  private readonly fake = new FakeMetalPriceProvider();
 
-  latest(currency: string): ReturnType<MetalPriceProvider['latest']> {
+  latest(_currency: string): ReturnType<MetalPriceProvider['latest']> {
     if (this.failing) return Promise.reject(new Error('provider down'));
-    return this.fake
-      .latest(currency)
-      .then((prices) => [...prices, { metal: RUN_METAL, pricePerGram: new Prisma.Decimal('0.80') }]);
+    return Promise.resolve([{ metal: RUN_METAL, pricePerGram: new Prisma.Decimal('0.80') }]);
   }
 }
 const provider = new SwitchableProvider();

@@ -1,4 +1,10 @@
-import { workflowStepsSchema } from './workflow-config';
+import {
+  defectDefaultsSchema,
+  EMPTY_STEP_TYPE_CONFIG,
+  stepTypeDefaultsSchema,
+  workflowStepsSchema,
+  type StepTypeDefaults,
+} from './workflow-config';
 
 const STEP_TYPE = '0190a6a0-0000-7000-8000-000000000001';
 const POROSITY = '0190a6a0-0000-7000-8000-000000000002';
@@ -128,5 +134,125 @@ describe('workflow step configuration', () => {
   it('refuses a customer-visible step without a customer name', () => {
     const result = workflowStepsSchema.safeParse({ steps: [step('casting', { customer: { visible: true } })] });
     expect(result.success).toBe(false);
+  });
+});
+
+const GRINDING = '0190a6a0-0000-7000-8000-000000000003';
+const ELSEWHERE = '0190a6a0-0000-7000-8000-000000000004';
+const WARPING = '0190a6a0-0000-7000-8000-000000000005';
+const CRACK = '0190a6a0-0000-7000-8000-000000000006';
+const SKILL = '0190a6a0-0000-7000-8000-000000000007';
+
+// What the service does when a step type is added to a draft: a rework goes back to the closest earlier
+// step of the named step type, and to the step itself when the type is null or isn't in the draft.
+function copyIntoDraft(defaults: StepTypeDefaults, stepTypeId: string, key: string, earlierSteps: { key: string; step_type_id: string }[]) {
+  const reworkTargets = new Set<string>();
+  const defects = defaults.defects.map((defect) => {
+    if (defect.outcome !== 'rework') return { defect_id: defect.defect_id, outcome: defect.outcome };
+    const earlier = [...earlierSteps].reverse().find((one) => one.step_type_id === defect.rework_to_step_type_id);
+    const target = defect.rework_to_step_type_id === null || earlier === undefined ? key : earlier.key;
+    reworkTargets.add(target);
+    return { defect_id: defect.defect_id, outcome: defect.outcome, rework_to: target };
+  });
+  return {
+    key,
+    name: key,
+    step_type_id: stepTypeId,
+    checklist: defaults.checklist,
+    defects,
+    rework_targets: [...reworkTargets],
+    pass: defaults.pass,
+    fail: defaults.fail,
+    sop_file_version_id: defaults.sop_file_version_id,
+    expected_minutes: defaults.expected_minutes,
+    customer: defaults.customer,
+    done_by: defaults.done_by,
+    required_skill_id: defaults.required_skill_id,
+    sampling: defaults.sampling,
+  };
+}
+
+describe('step type and defect defaults', () => {
+  it('fills in an empty step type', () => {
+    expect(stepTypeDefaultsSchema.parse({})).toEqual({
+      description: null,
+      done_by: 'partner',
+      required_skill_id: null,
+      expected_minutes: null,
+      sop_file_version_id: null,
+      ...EMPTY_STEP_TYPE_CONFIG,
+    });
+  });
+
+  it('refuses a scrap that names a step, a repeated defect, a skill on a partner step and a blank description', () => {
+    const scrap = stepTypeDefaultsSchema.safeParse({ defects: [{ defect_id: CRACK, outcome: 'scrap', rework_to_step_type_id: GRINDING }] });
+    expect(scrap.success).toBe(false);
+    if (!scrap.success) expect(scrap.error.issues[0].path).toEqual(['defects', 0, 'rework_to_step_type_id']);
+
+    const twice = { defect_id: CRACK, outcome: 'scrap' };
+    expect(stepTypeDefaultsSchema.safeParse({ defects: [twice, twice] }).success).toBe(false);
+
+    const skill = stepTypeDefaultsSchema.safeParse({ done_by: 'partner', required_skill_id: SKILL });
+    expect(skill.success).toBe(false);
+    if (!skill.success) expect(skill.error.issues[0].path).toEqual(['required_skill_id']);
+    expect(stepTypeDefaultsSchema.safeParse({ done_by: 'workspace', required_skill_id: SKILL }).success).toBe(true);
+
+    expect(stepTypeDefaultsSchema.safeParse({ description: '  ' }).success).toBe(false);
+  });
+
+  it('copies a full set of defaults into a draft that passes the workflow rules', () => {
+    const defaults = stepTypeDefaultsSchema.parse({
+      description: 'Grind the casting',
+      done_by: 'workspace',
+      required_skill_id: SKILL,
+      expected_minutes: '12.5',
+      checklist: [
+        {
+          key: 'surface',
+          label: 'Surface',
+          required: true,
+          kind: 'choice',
+          options: [
+            { key: 'ok', label: 'Smooth', passing: true },
+            { key: 'pitted', label: 'Pitted', passing: false },
+          ],
+        },
+        { key: 'burrs', label: 'No burrs', required: true, kind: 'yes_no', passing_answer: true },
+        { key: 'weight', label: 'Weight', required: false, kind: 'number', unit: 'g', min: '4.8', max: '5.2' },
+        { key: 'note', label: 'Note', required: false, kind: 'text' },
+      ],
+      defects: [
+        { defect_id: CRACK, outcome: 'rework' },
+        { defect_id: POROSITY, outcome: 'rework', rework_to_step_type_id: STEP_TYPE },
+        { defect_id: WARPING, outcome: 'rework', rework_to_step_type_id: ELSEWHERE },
+        { defect_id: '0190a6a0-0000-7000-8000-000000000008', outcome: 'scrap' },
+      ],
+      pass: { min_photos: 1, comment_required: false },
+      fail: { min_photos: 2, comment_required: true },
+      customer: { visible: true, name: 'Grinding', email: true },
+      sampling: { inspect: 1, of_every: 5 },
+    });
+
+    const earlier = [
+      { key: 'casting', step_type_id: STEP_TYPE },
+      { key: 'printing', step_type_id: STEP_TYPE },
+    ];
+    const copied = copyIntoDraft(defaults, GRINDING, 'grinding', earlier);
+    expect(copied.defects.map((defect) => ('rework_to' in defect ? defect.rework_to : undefined))).toEqual([
+      'grinding',
+      'printing',
+      'grinding',
+      undefined,
+    ]);
+
+    const parsed = workflowStepsSchema.parse({
+      steps: [...earlier.map((one) => step(one.key, { step_type_id: one.step_type_id })), copied],
+    });
+    expect(parsed.steps[2].rework_targets).toEqual(['grinding', 'printing']);
+  });
+
+  it('fills in an empty defect as a rework at the same step', () => {
+    expect(defectDefaultsSchema.parse({})).toEqual({ description: null, outcome: 'rework', rework_to_step_type_id: null });
+    expect(defectDefaultsSchema.safeParse({ outcome: 'continue', rework_to_step_type_id: STEP_TYPE }).success).toBe(false);
   });
 });

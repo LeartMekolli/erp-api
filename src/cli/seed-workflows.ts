@@ -1,8 +1,16 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { PrismaService } from '../database/prisma.service';
 import type { Prisma } from '../generated/prisma/client';
 import { toRunsColumn } from '../modules/workflow/applicable-steps';
-import { runRuleOf, workflowStepsSchema } from '../modules/workflow/workflow-config';
-import type { StepConfig } from '../modules/workflow/workflow-config';
+import {
+  defectDefaultsSchema,
+  EMPTY_STEP_TYPE_CONFIG,
+  runRuleOf,
+  stepTypeDefaultsSchema,
+  workflowStepsSchema,
+} from '../modules/workflow/workflow-config';
+import type { StepConfig, StepTypeConfig } from '../modules/workflow/workflow-config';
+import type { ObjectStorage } from '../storage/object-storage';
 
 // Demo workflows for the demo catalog and pricing (`seed-catalog.ts`, `seed-pricing.ts`): the checked
 // steps printed and cast parts go through, from making to packing. Every step type a demo product
@@ -142,9 +150,103 @@ const WORKFLOWS: Record<string, { key: string; name: string; steps: Record<strin
   },
 };
 
+/** A defect's defaults, by defect key. The step type it goes back to is named by key; none is the same step. */
+export const DEFECT_DEFAULTS: Record<string, { description: string; outcome: string; rework_to?: string }> = {
+  porosity: { description: 'Small holes or voids in a cast surface.', outcome: 'rework', rework_to: 'casting' },
+  scratch: { description: 'A visible line or mark on a finished surface.', outcome: 'rework' },
+  crack: { description: "A split through the part; it can't be repaired.", outcome: 'scrap' },
+};
+
+interface StepTypeSeed {
+  description: string;
+  checklist?: unknown[];
+  defects?: { defect: string; outcome: string; rework_to?: string }[];
+  pass?: unknown;
+  fail?: unknown;
+  customer?: unknown;
+  sampling?: unknown;
+  expected_minutes?: string;
+}
+
+/** A step type's defaults, by step type key: what the seeded workflows use today. All are done by a partner, with no skill. */
+export const STEP_TYPE_DEFAULTS: Record<string, StepTypeSeed> = {
+  print_pattern: { description: 'Print the wax or resin pattern a part is cast from.' },
+  casting_tree: { description: 'Join the patterns into a tree for casting.' },
+  casting: {
+    description: 'Cast the metal parts from the tree.',
+    defects: [
+      { defect: 'porosity', outcome: 'rework', rework_to: 'casting' },
+      { defect: 'crack', outcome: 'scrap' },
+    ],
+    expected_minutes: '45',
+    customer: { visible: true, name: 'Casting', email: true },
+  },
+  polishing: {
+    description: 'Polish cast parts to a smooth finish.',
+    checklist: [surface],
+    defects: [
+      { defect: 'scratch', outcome: 'rework' },
+      { defect: 'porosity', outcome: 'rework', rework_to: 'casting' },
+    ],
+    fail: { min_photos: 1, comment_required: true },
+    expected_minutes: '20',
+    customer: { visible: true, name: 'Finishing' },
+  },
+  plating: { description: 'Plate the part in the chosen finish.', customer: { visible: true, name: 'Finishing' } },
+  engraving: { description: 'Engrave text or a pattern into the part.' },
+  hand_engraving: { description: 'Engrave by hand.' },
+  print: { description: 'Print the part.', customer: { visible: true, name: 'Printing' } },
+  cure: { description: 'Cure printed resin parts.' },
+  finish: {
+    description: 'Clean up and finish printed parts.',
+    checklist: [surface],
+    defects: [{ defect: 'scratch', outcome: 'rework' }],
+    customer: { visible: true, name: 'Finishing' },
+  },
+  assembly: {
+    description: "Put a set's parts together.",
+    defects: [{ defect: 'crack', outcome: 'scrap' }],
+    customer: { visible: true, name: 'Assembly' },
+  },
+  final_qc: {
+    description: 'Check the finished parts against the order.',
+    checklist: finalQc.checklist,
+    defects: [{ defect: 'scratch', outcome: 'rework', rework_to: 'polishing' }],
+    pass: finalQc.pass,
+    customer: finalQc.customer,
+    sampling: finalQc.sampling,
+  },
+  packing: { description: 'Pack the order for shipping.' },
+};
+
+/** A small, valid one-page PDF: the demo's Casting SOP, with real bytes behind its file. */
+function castingSopPdf(): Buffer {
+  const text = 'BT /F1 18 Tf 24 80 Td (Casting SOP) Tj ET';
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${text.length} >>\nstream\n${text}\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ];
+  let body = '%PDF-1.4\n';
+  const offsets: number[] = [];
+  objects.forEach((object, index) => {
+    offsets.push(body.length);
+    body += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  });
+  const xref = body.length;
+  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  body += offsets.map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`).join('');
+  body += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(body, 'latin1');
+}
+
 export interface WorkflowSeedOptions {
   /** Uploads the demo SOP file. Without one, no SOP is seeded (a file needs an uploader). */
   uploaderId?: string;
+  /** Holds the demo SOP's bytes. Without one, no SOP is seeded either. */
+  storage?: ObjectStorage;
 }
 
 export interface WorkflowSeedCounts {
@@ -192,9 +294,101 @@ export async function seedWorkflows(
       await tx.stepType.create({ data: { ...TURNED_OFF, summaryGroup: null, active: false } });
       created.stepTypes++;
     }
-    const stepTypes = await tx.stepType.findMany({ select: { id: true, key: true, summaryGroup: true } });
+    const stepTypes = await tx.stepType.findMany();
     const stepTypeIds = new Map(stepTypes.map((row) => [row.key, row.id]));
     const priced = new Set(stepTypes.filter((row) => row.summaryGroup !== null).map((row) => row.id));
+
+    // Defaults go only to a row still at every migration default, so a re-run never overwrites an edit.
+    for (const defect of await tx.defect.findMany()) {
+      const raw = DEFECT_DEFAULTS[defect.key];
+      if (!raw || defect.description !== null || defect.outcome !== 'rework' || defect.reworkStepTypeId !== null) continue;
+      const defaults = defectDefaultsSchema.parse({
+        description: raw.description,
+        outcome: raw.outcome,
+        rework_to_step_type_id: raw.rework_to ? stepTypeIds.get(raw.rework_to) : null,
+      });
+      await tx.defect.update({
+        where: { id: defect.id },
+        data: { description: defaults.description, outcome: defaults.outcome, reworkStepTypeId: defaults.rework_to_step_type_id },
+      });
+    }
+    /** Keys of the step types whose defaults this run wrote: the only ones it may also give an SOP. */
+    const defaultsWritten = new Set<string>();
+    for (const row of stepTypes) {
+      const raw = STEP_TYPE_DEFAULTS[row.key];
+      const untouched =
+        row.description === null &&
+        row.doneBy === 'partner' &&
+        row.requiredSkillId === null &&
+        row.sopFileVersionId === null &&
+        row.expectedMinutes === null &&
+        isDeepStrictEqual(row.config, EMPTY_STEP_TYPE_CONFIG);
+      if (!raw || !untouched) continue;
+      const defaults = stepTypeDefaultsSchema.parse({
+        ...raw,
+        defects: (raw.defects ?? []).map(({ defect, rework_to, ...rest }) => ({
+          ...rest,
+          defect_id: defectIds.get(defect),
+          rework_to_step_type_id: rework_to ? stepTypeIds.get(rework_to) : null,
+        })),
+      });
+      const config: StepTypeConfig = {
+        checklist: defaults.checklist,
+        defects: defaults.defects,
+        pass: defaults.pass,
+        fail: defaults.fail,
+        customer: defaults.customer,
+        sampling: defaults.sampling,
+      };
+      await tx.stepType.update({
+        where: { id: row.id },
+        data: {
+          description: defaults.description,
+          doneBy: defaults.done_by,
+          requiredSkillId: defaults.required_skill_id,
+          expectedMinutes: defaults.expected_minutes,
+          config: config as unknown as Prisma.InputJsonValue,
+        },
+      });
+      defaultsWritten.add(row.key);
+    }
+
+    // Casting's SOP is a real file owned by the step type, seeded with its other defaults: only in the run that
+    // wrote them, and only while it has no SOP files at all. A re-run never adds a second file, brings back an
+    // SOP someone removed, or adds one to a Casting someone edited.
+    const casting = await tx.stepType.findFirst({ where: { key: 'casting' } });
+    let castingSopVersionId = casting?.sopFileVersionId ?? null;
+    const hasSopFiles = casting ? (await tx.file.count({ where: { ownerType: 'step_type', ownerId: casting.id } })) > 0 : false;
+    if (
+      casting &&
+      defaultsWritten.has('casting') &&
+      castingSopVersionId === null &&
+      !hasSopFiles &&
+      options.uploaderId &&
+      options.storage
+    ) {
+      const bytes = castingSopPdf();
+      const storageKey = `seed/step-types/${casting.id}/casting-sop.pdf`;
+      await options.storage.put(storageKey, bytes, 'application/pdf');
+      const file = await tx.file.create({
+        data: { kind: 'document', name: 'Casting SOP.pdf', ownerType: 'step_type', ownerId: casting.id, createdByUserId: options.uploaderId },
+      });
+      const sop = await tx.fileVersion.create({
+        data: {
+          fileId: file.id,
+          number: 1,
+          storageKey,
+          originalName: 'Casting SOP.pdf',
+          contentType: 'application/pdf',
+          size: bytes.length,
+          status: 'uploaded',
+          uploadedByUserId: options.uploaderId,
+          completedAt: new Date(),
+        },
+      });
+      await tx.stepType.update({ where: { id: casting.id }, data: { sopFileVersionId: sop.id } });
+      castingSopVersionId = sop.id;
+    }
 
     const finishValues = new Map(
       (await tx.optionValue.findMany({ where: { group: { key: 'finish' } }, select: { id: true, key: true } })).map((row) => [row.key, row.id]),
@@ -265,25 +459,9 @@ export async function seedWorkflows(
             : step.runs.option_value_ids.map((optionValueId) => ({ stepId: stepIds.get(step.key)!, optionValueId })),
         ),
       });
-      // The cast workflow's casting step carries an SOP, created only with the workflow.
-      if (options.uploaderId && workflow.key === 'cast_metal') {
-        const file = await tx.file.create({
-          data: { kind: 'document', name: 'Casting SOP.pdf', ownerType: 'workflow', ownerId: row.id, createdByUserId: options.uploaderId },
-        });
-        const sop = await tx.fileVersion.create({
-          data: {
-            fileId: file.id,
-            number: 1,
-            storageKey: `seed/workflows/${row.id}/casting-sop.pdf`,
-            originalName: 'Casting SOP.pdf',
-            contentType: 'application/pdf',
-            size: 0,
-            status: 'uploaded',
-            uploadedByUserId: options.uploaderId,
-            completedAt: new Date(),
-          },
-        });
-        await tx.workflowStep.updateMany({ where: { versionId: version.id, key: 'casting' }, data: { sopFileVersionId: sop.id } });
+      // The cast workflow's casting step uses the Casting step type's SOP, when it has one.
+      if (castingSopVersionId && workflow.key === 'cast_metal') {
+        await tx.workflowStep.updateMany({ where: { versionId: version.id, key: 'casting' }, data: { sopFileVersionId: castingSopVersionId } });
       }
       if (!category.workflowId) {
         await tx.category.update({ where: { id: category.id }, data: { workflowId: row.id } });

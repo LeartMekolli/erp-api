@@ -284,6 +284,8 @@ export type PartnerWorkOrderResponse = z.infer<typeof partnerWorkOrderResponseSc
 export const partnerStepRulesSchema = z.strictObject({
   key: z.string(),
   name: z.string(),
+  /** The step type's description, read live. */
+  description: z.string().nullable(),
   /** Download it from the step's `sop` route. */
   sop_file_version_id: z.uuid().nullable(),
   checklist: z.array(checklistItemSchema),
@@ -293,6 +295,7 @@ export const partnerStepRulesSchema = z.strictObject({
       id: z.uuid(),
       key: z.string(),
       name: z.string(),
+      description: z.string().nullable(),
       outcome: z.enum(OUTCOMES),
       /** The step a rework goes back to; null for a scrap or a continue. */
       rework_to: z.string().nullable(),

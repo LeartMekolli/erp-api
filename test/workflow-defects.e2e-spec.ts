@@ -5,7 +5,7 @@ import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { PrismaService } from '../src/database/prisma.service';
 import { AccessTokenService } from '../src/modules/identity/access-token.service';
-import { defectListItemSchema, defectNameTakenResponseSchema, defectResponseSchema } from '../src/modules/workflow/workflow-response';
+import { defectDetailSchema, defectListItemSchema, defectNameTakenResponseSchema } from '../src/modules/workflow/workflow-response';
 import { expectDocumented } from './documented';
 import { createTestTenant, createTestUser, deleteTestTenants } from './factories';
 
@@ -63,8 +63,15 @@ describe('workflow: the defect catalogue', () => {
     const tenant = await freshTenant();
 
     const created = await tenant.owner.post('/workflow/defects', { key: 'porosity', name: 'Porosity' }).expect(201);
-    expectDocumented(defectResponseSchema, created.body);
-    expect(created.body).toMatchObject({ key: 'porosity', name: 'Porosity', active: true });
+    expectDocumented(defectDetailSchema, created.body);
+    expect(created.body).toMatchObject({
+      key: 'porosity',
+      name: 'Porosity',
+      active: true,
+      description: null,
+      outcome: 'rework',
+      rework_to_step_type: null,
+    });
     await tenant.owner.post('/workflow/defects', { key: 'crack', name: 'Crack' }).expect(201);
 
     const listed = await tenant.member.get('/workflow/defects').expect(200);
@@ -74,7 +81,7 @@ describe('workflow: the defect catalogue', () => {
 
     const { id } = created.body as Defect;
     const edited = await tenant.owner.patch(`/workflow/defects/${id}`, { name: 'Gas porosity', active: false }).expect(200);
-    expectDocumented(defectResponseSchema, edited.body);
+    expectDocumented(defectDetailSchema, edited.body);
     expect(edited.body).toMatchObject({ key: 'porosity', name: 'Gas porosity', active: false });
     const after = (await tenant.owner.get('/workflow/defects').expect(200)).body as { data: Defect[] };
     expect(after.data.find((defect) => defect.id === id)).toMatchObject({ active: false });
@@ -105,8 +112,9 @@ describe('workflow: the defect catalogue', () => {
     listed.data.forEach((defect) => expectDocumented(defectListItemSchema, defect));
     expect(listed.data.find((defect) => defect.id === used)?.used_by).toEqual({
       workflows: [{ workflow: { id: workflowId, name: 'Cast parts' }, step: { key: 'casting', name: 'Casting' } }],
+      step_types: [],
     });
-    expect(listed.data.find((defect) => defect.id === unused)?.used_by).toEqual({ workflows: [] });
+    expect(listed.data.find((defect) => defect.id === unused)?.used_by).toEqual({ workflows: [], step_types: [] });
   });
 
   it('refuses duplicate and malformed defects', async () => {
@@ -124,7 +132,7 @@ describe('workflow: the defect catalogue', () => {
     const tenant = await freshTenant();
 
     const first = await tenant.owner.post('/workflow/defects', { name: 'Deep scratch' }).expect(201);
-    expectDocumented(defectResponseSchema, first.body);
+    expectDocumented(defectDetailSchema, first.body);
     expect(first.body).toMatchObject({ key: 'deep_scratch', name: 'Deep scratch' });
 
     await tenant.owner.patch(`/workflow/defects/${(first.body as Defect).id}`, { name: 'Gouge' }).expect(200);

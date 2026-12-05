@@ -8,8 +8,11 @@ import { MovesService } from './moves.service';
 import { PlanningController } from './planning/planning.controller';
 import { PlanningService } from './planning/planning.service';
 import { SopController } from './sop.controller';
+import { StepTypeSopController } from './step-type-sop.controller';
 import { WorkOrdersController } from './work-orders.controller';
 import { WorkOrdersService } from './work-orders.service';
+import { WorkflowStepTypesController } from './workflow-step-types.controller';
+import { WorkflowStepTypesService } from './workflow-step-types.service';
 import { WorkflowsController } from './workflows.controller';
 import { WorkflowsService } from './workflows.service';
 
@@ -19,8 +22,8 @@ import { WorkflowsService } from './workflows.service';
  */
 @Module({
   imports: [AuditModule, FilesModule, SettingsModule],
-  controllers: [DefectsController, WorkflowsController, SopController, WorkOrdersController, PlanningController],
-  providers: [DefectsService, MovesService, WorkflowsService, WorkOrdersService, PlanningService],
+  controllers: [DefectsController, WorkflowsController, WorkflowStepTypesController, StepTypeSopController, SopController, WorkOrdersController, PlanningController],
+  providers: [DefectsService, MovesService, WorkflowsService, WorkflowStepTypesService, WorkOrdersService, PlanningService],
   exports: [WorkOrdersService, MovesService],
 })
 export class WorkflowModule {}

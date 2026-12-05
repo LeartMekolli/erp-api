@@ -16,7 +16,7 @@ const idSchema = z.uuid();
 const keySchema = z.string().min(1).max(100);
 
 /** What a step's instructions upload takes: a name, a type and a size; it is always a `document`. */
-const sopUploadSchema = (maxBytes: number) => uploadSchemas(maxBytes).version;
+export const sopUploadSchema = (maxBytes: number) => uploadSchemas(maxBytes).version;
 
 /**
  * Step instructions (SOPs). People who edit workflows upload them here without needing the files routes; the
@@ -74,8 +74,11 @@ export class SopController {
     @Param('fileId', new ZodValidationPipe(idSchema)) fileId: string,
     @Param('versionId', new ZodValidationPipe(idSchema)) versionId: string,
   ): Promise<VersionResponse> {
-    const version = await this.files.complete(auth.tenantId, fileId, versionId, { type: 'workflow', id });
-    await this.workflows.recordSopUpload(auth, id, fileId, versionId);
+    const { version, completedNow } = await this.files.completeReporting(auth.tenantId, fileId, versionId, { type: 'workflow', id });
+    // Only the call that finished the upload audits it, so completing twice records it once.
+    if (completedNow) {
+      await this.workflows.recordSopUpload(auth, id, fileId, versionId);
+    }
     return version;
   }
 

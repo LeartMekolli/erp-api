@@ -55,7 +55,7 @@ describe('workflow: step instructions (SOP)', () => {
     const workflow = id(await editor.post('/workflow/workflows', { name: 'Cast rings' }).expect(201));
     const other = id(await editor.post('/workflow/workflows', { name: 'Cast pendants' }).expect(201));
     const steps = (sop?: string) => ({ steps: [{ key: 'casting', name: 'Casting', step_type_id: stepType, sop_file_version_id: sop ?? null }] });
-    return { id: tenant.id, owner, editor, userWith, workflow, other, steps };
+    return { id: tenant.id, owner, editor, userWith, workflow, other, steps, stepType };
   }
   type Tenant = Awaited<ReturnType<typeof freshTenant>>;
 
@@ -150,7 +150,7 @@ describe('workflow: step instructions (SOP)', () => {
       expect((response.body as { errors: { path: string; message: string }[] }).errors).toEqual([
         expect.objectContaining({
           path: 'steps.0.sop_file_version_id',
-          message: "Casting's instructions must be a finished upload for this workflow",
+          message: "Casting's instructions must be a finished upload for this workflow or its step type",
         }),
       ]);
     };
@@ -192,6 +192,55 @@ describe('workflow: step instructions (SOP)', () => {
     await prisma.inTenant(tenant.id, (tx) => tx.file.update({ where: { id: sop.fileId }, data: { ownerType: null, ownerId: null } }));
     const again = await tenant.editor.put(path, tenant.steps(sop.versionId)).expect(200);
     expect(again.body).toMatchObject({ number: 2, steps: [{ sop_file_version_id: sop.versionId }] });
+  });
+
+  /** Starts, uploads and completes an instructions document through one step type's routes. */
+  async function finishedStepTypeSop(tenant: Tenant, stepType: string) {
+    const started = (
+      await tenant.editor
+        .post(`/workflow/step-types/${stepType}/sop-uploads`, { name: 'Step type SOP.pdf', content_type: 'application/pdf', size: pdf.length })
+        .expect(201)
+    ).body as Started;
+    await put(started);
+    await tenant.editor
+      .post(`/workflow/step-types/${stepType}/sop-uploads/${started.file.id}/versions/${started.version.id}/complete`)
+      .expect(200);
+    return { fileId: started.file.id, versionId: started.version.id };
+  }
+
+  it("a step takes its own step type's SOP, not another's", async () => {
+    const tenant = await freshTenant();
+    const polishing = id(await tenant.editor.post('/workflow/step-types', { name: 'Polishing' }).expect(201));
+    const sop = await finishedStepTypeSop(tenant, tenant.stepType);
+
+    const saved = await tenant.editor.put(`/workflow/workflows/${tenant.workflow}/steps`, tenant.steps(sop.versionId)).expect(200);
+    expect(saved.body).toMatchObject({ steps: [{ sop_file_version_id: sop.versionId }] });
+    const link = await tenant.editor.get(`/workflow/workflows/${tenant.workflow}/steps/casting/sop`).expect(200);
+    expectDocumented(downloadUrlResponseSchema, link.body);
+
+    const refused = await tenant.editor
+      .put(`/workflow/workflows/${tenant.other}/steps`, {
+        steps: [{ key: 'polishing', name: 'Polishing', step_type_id: polishing, sop_file_version_id: sop.versionId }],
+      })
+      .expect(400);
+    expect((refused.body as { errors: { path: string; message: string }[] }).errors).toEqual([
+      expect.objectContaining({
+        path: 'steps.0.sop_file_version_id',
+        message: "Polishing's instructions must be a finished upload for this workflow or its step type",
+      }),
+    ]);
+  });
+
+  it('completing a workflow SOP twice records it once', async () => {
+    const tenant = await freshTenant();
+    const sop = await finishedSop(tenant, tenant.workflow);
+    await tenant.editor
+      .post(`/workflow/workflows/${tenant.workflow}/sop-uploads/${sop.fileId}/versions/${sop.versionId}/complete`)
+      .expect(200);
+    const entries = await prisma.inTenant(tenant.id, (tx) =>
+      tx.auditEntry.findMany({ where: { action: 'workflow.changed', subjectType: 'workflow', subjectId: tenant.workflow } }),
+    );
+    expect(entries.filter((entry) => JSON.stringify(entry.after).includes(sop.versionId))).toHaveLength(1);
   });
 
   it('keeps SOP routes to those who may edit or read workflows', async () => {

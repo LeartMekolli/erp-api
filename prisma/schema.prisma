@@ -281,6 +281,7 @@ model Skill {
 
   tenant Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   users  UserSkill[]
+  stepTypes StepType[]
 
   @@unique([tenantId, id])
   @@map("skill")
@@ -629,6 +630,7 @@ model FileVersion {
   measures   Measure[]
   products   Product[]
   sopForSteps WorkflowStep[]
+  sopForStepTypes StepType[]
   workOrderGroups WorkOrderGroup[]
   transitionPhotos TransitionPhoto[]
   partnerAgreements Partner[]
@@ -944,8 +946,19 @@ model StepType {
   summaryGroup String?  @map("summary_group")
   active       Boolean  @default(true)
   createdAt    DateTime @default(now()) @map("created_at")
+  // What the step type fills in when it is added to a workflow; the workflow's own steps never read it back.
+  description      String?
+  doneBy           String   @default("partner") @map("done_by")
+  requiredSkillId  String?  @map("required_skill_id") @db.Uuid
+  sopFileVersionId String?  @map("sop_file_version_id") @db.Uuid
+  expectedMinutes  Decimal? @map("expected_minutes") @db.Decimal(9, 2)
+  // checklist, defects, pass, fail, customer and sampling, as on a workflow step.
+  config           Json     @default("{\"checklist\":[],\"defects\":[],\"pass\":{\"min_photos\":0,\"comment_required\":false},\"fail\":{\"min_photos\":0,\"comment_required\":false},\"customer\":{\"visible\":false},\"sampling\":null}")
 
   tenant        Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  requiredSkill  Skill?       @relation(fields: [tenantId, requiredSkillId], references: [tenantId, id], onDelete: NoAction)
+  sopFileVersion FileVersion? @relation(fields: [tenantId, sopFileVersionId], references: [tenantId, id], onDelete: NoAction)
+  reworkForDefects Defect[]   @relation("DefectReworkStepType")
   prices       StepPrice[]
   workflowSteps WorkflowStep[]
   partnerCapabilities PartnerCapability[]
@@ -1229,8 +1242,15 @@ model Defect {
   name      String
   active    Boolean  @default(true)
   createdAt DateTime @default(now()) @map("created_at")
+  // What the defect fills in when it is added to a step; the step's own defects never read it back.
+  description        String?
+  // rework | scrap | continue
+  outcome            String  @default("rework")
+  // Null with a rework: back to the same step.
+  reworkStepTypeId   String? @map("rework_step_type_id") @db.Uuid
 
   tenant      Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  reworkStepType StepType? @relation("DefectReworkStepType", fields: [tenantId, reworkStepTypeId], references: [tenantId, id], onDelete: NoAction)
   transitions Transition[]
 
   @@unique([tenantId, key])
