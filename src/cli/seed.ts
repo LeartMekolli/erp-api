@@ -28,6 +28,7 @@ import { PayoutAccountsService } from '../modules/payments/payout-accounts.servi
 import { PlansService } from '../modules/payments/plans/plans.service';
 import type { CreateTenantInput } from '../platform/tenant-input';
 import { TenantService } from '../platform/tenant.service';
+import { STORAGE } from '../storage/object-storage';
 import { StorageModule } from '../storage/storage.module';
 import { createPlatformAdmin } from './platform-admins';
 import { CliModule, runCli } from './run-cli';
@@ -152,7 +153,7 @@ void runCli(async (app) => {
       `${pricing.tiers} discount tiers, ${pricing.groups} customer groups, ${pricing.speeds} delivery speeds\n`,
   );
 
-  const workflows = await seedWorkflows(prisma, demo.id, { uploaderId: uploader.id });
+  const workflows = await seedWorkflows(prisma, demo.id, { uploaderId: uploader.id, storage: app.get(STORAGE) });
   process.stdout.write(
     `workflows for demo: created ${workflows.skills} skills, ${workflows.defects} defects, ${workflows.stepTypes} step types, ${workflows.workflows} workflows\n`,
   );

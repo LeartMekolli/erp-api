@@ -8,7 +8,11 @@ import { seedPricing } from '../src/cli/seed-pricing';
 import { seedWorkflows } from '../src/cli/seed-workflows';
 import { PrismaService } from '../src/database/prisma.service';
 import { AccessTokenService } from '../src/modules/identity/access-token.service';
+import { downloadUrlResponseSchema } from '../src/modules/files/file-response';
+import { stepTypeDetailSchema, defectListItemSchema } from '../src/modules/workflow/workflow-response';
+import { ObjectStorage, STORAGE } from '../src/storage/object-storage';
 import { measuredDesign } from './catalog-fixtures';
+import { expectDocumented } from './documented';
 import { createTestTenant, createTestUser, deleteTestTenants } from './factories';
 
 interface Staff {
@@ -54,8 +58,11 @@ describe('pricing demo seed', () => {
 
     // 2 skills, 3 defects, final QC, packing and a turned-off step type, and one workflow per demo category.
     const uploader = await createTestUser(prisma, tenant.id, { roles: [] });
-    expect(await seedWorkflows(prisma, tenant.id, { uploaderId: uploader.id })).toEqual({ skills: 2, defects: 3, stepTypes: 3, workflows: 3 });
-    expect(await seedWorkflows(prisma, tenant.id, { uploaderId: uploader.id })).toEqual({ skills: 0, defects: 0, stepTypes: 0, workflows: 0 });
+    const owner = await createTestUser(prisma, tenant.id, { roles: ['owner'] });
+    const storage = app.get<ObjectStorage>(STORAGE);
+    const seeding = { uploaderId: uploader.id, storage };
+    expect(await seedWorkflows(prisma, tenant.id, seeding)).toEqual({ skills: 2, defects: 3, stepTypes: 3, workflows: 3 });
+    expect(await seedWorkflows(prisma, tenant.id, seeding)).toEqual({ skills: 0, defects: 0, stepTypes: 0, workflows: 0 });
     // The turned-off step type is used by nothing; the cast workflow's casting step has an SOP.
     const turnedOff = await prisma.inTenant(tenant.id, (tx) =>
       tx.stepType.findFirstOrThrow({
@@ -71,7 +78,78 @@ describe('pricing demo seed', () => {
         include: { sopFileVersion: { include: { file: true } } },
       }),
     );
-    expect(castingSop.sopFileVersion).toMatchObject({ status: 'uploaded', file: { name: 'Casting SOP.pdf', kind: 'document', ownerType: 'workflow' } });
+    // The SOP belongs to the Casting step type, which the workflow's casting step shares by version.
+    const castingType = await prisma.inTenant(tenant.id, (tx) => tx.stepType.findFirstOrThrow({ where: { key: 'casting' } }));
+    expect(castingSop.sopFileVersion).toMatchObject({
+      status: 'uploaded',
+      file: { name: 'Casting SOP.pdf', kind: 'document', ownerType: 'step_type', ownerId: castingType.id },
+    });
+    expect(castingSop.sopFileVersionId).toBe(castingType.sopFileVersionId);
+    expect(castingSop.sopFileVersion!.size).toBeGreaterThan(100);
+
+    // The step types' and defects' defaults, as the API shows them.
+    const token = (await tokens.issueForUser(tenant.id, owner.id)).accessToken;
+    const get = (path: string) => request(app.getHttpServer()).get(path).set('Authorization', `Bearer ${token}`);
+    const put = (path: string, body: object) => request(app.getHttpServer()).put(path).set('Authorization', `Bearer ${token}`).send(body);
+    const typeIds = new Map(
+      (await prisma.inTenant(tenant.id, (tx) => tx.stepType.findMany({ select: { id: true, key: true } }))).map((row) => [row.key, row.id]),
+    );
+    const detail = async (key: string) => {
+      const response = await get(`/workflow/step-types/${typeIds.get(key)}`).expect(200);
+      expectDocumented(stepTypeDetailSchema, response.body);
+      return response.body as {
+        description: string | null;
+        expected_minutes: string | null;
+        customer: unknown;
+        sampling: unknown;
+        pass: unknown;
+        fail: unknown;
+        sop: { name: string } | null;
+        defects: { defect: { key: string }; outcome: string; rework_to_step_type: { key: string } | null }[];
+      };
+    };
+    const casting = await detail('casting');
+    expect(casting).toMatchObject({
+      description: 'Cast the metal parts from the tree.',
+      expected_minutes: '45',
+      customer: { visible: true, name: 'Casting', email: true },
+      sop: { name: 'Casting SOP.pdf' },
+    });
+    expect(casting.defects.map((entry) => [entry.defect.key, entry.outcome, entry.rework_to_step_type?.key ?? null])).toEqual([
+      ['porosity', 'rework', 'casting'],
+      ['crack', 'scrap', null],
+    ]);
+    const link = await get(`/workflow/step-types/${typeIds.get('casting')}/sop`).expect(200);
+    expectDocumented(downloadUrlResponseSchema, link.body);
+    const bytes = Buffer.from(await (await fetch((link.body as { url: string }).url)).arrayBuffer());
+    expect(bytes.subarray(0, 4).toString()).toBe('%PDF');
+    expect(bytes.toString().trimEnd().endsWith('%%EOF')).toBe(true);
+
+    const finalQcType = await detail('final_qc');
+    expect(finalQcType).toMatchObject({ sampling: { inspect: 1, of_every: 10 }, pass: { min_photos: 1 }, sop: null });
+    expect(finalQcType.defects.map((entry) => [entry.defect.key, entry.outcome, entry.rework_to_step_type?.key ?? null])).toEqual([
+      ['scratch', 'rework', 'polishing'],
+    ]);
+
+    const defects = (await get('/workflow/defects').expect(200)).body as {
+      data: { key: string; description: string | null; outcome: string; rework_to_step_type: { key: string } | null }[];
+    };
+    defects.data.forEach((item) => expectDocumented(defectListItemSchema, item));
+    expect(defects.data.map((item) => [item.key, item.description, item.outcome, item.rework_to_step_type?.key ?? null]).sort()).toEqual([
+      ['crack', "A split through the part; it can't be repaired.", 'scrap', null],
+      ['porosity', 'Small holes or voids in a cast surface.', 'rework', 'casting'],
+      ['scratch', 'A visible line or mark on a finished surface.', 'rework', null],
+    ]);
+
+    // An edit survives a re-run: the seed writes only defaults that are still empty.
+    await put(`/workflow/step-types/${typeIds.get('casting')}`, { name: 'Casting', description: 'Cast by the foundry.' }).expect(200);
+    await seedWorkflows(prisma, tenant.id, seeding);
+    const edited = await detail('casting');
+    expect(edited.description).toBe('Cast by the foundry.');
+    // The save cleared Casting's SOP; the seed doesn't bring it back or add a second file.
+    expect(edited.sop).toBeNull();
+    const castingId = typeIds.get('casting')!;
+    expect(await prisma.inTenant(tenant.id, (tx) => tx.file.count({ where: { ownerType: 'step_type', ownerId: castingId } }))).toBe(1);
     // Workflow 2: casting emails customers; final QC inspects 1 of every 10. The cast steps are partners',
     // so none requires a skill; the printed parts' in-house Final QC requires the Final QC skill.
     const cast = await prisma.inTenant(tenant.id, (tx) =>
