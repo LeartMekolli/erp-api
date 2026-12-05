@@ -312,6 +312,8 @@ export async function seedWorkflows(
         data: { description: defaults.description, outcome: defaults.outcome, reworkStepTypeId: defaults.rework_to_step_type_id },
       });
     }
+    /** Keys of the step types whose defaults this run wrote: the only ones it may also give an SOP. */
+    const defaultsWritten = new Set<string>();
     for (const row of stepTypes) {
       const raw = STEP_TYPE_DEFAULTS[row.key];
       const untouched =
@@ -348,14 +350,23 @@ export async function seedWorkflows(
           config: config as unknown as Prisma.InputJsonValue,
         },
       });
+      defaultsWritten.add(row.key);
     }
 
-    // Casting's SOP is a real file owned by the step type, seeded once: while the step type has no SOP
-    // files at all, so a re-run never adds a second file or brings back an SOP someone removed.
+    // Casting's SOP is a real file owned by the step type, seeded with its other defaults: only in the run that
+    // wrote them, and only while it has no SOP files at all. A re-run never adds a second file, brings back an
+    // SOP someone removed, or adds one to a Casting someone edited.
     const casting = await tx.stepType.findFirst({ where: { key: 'casting' } });
     let castingSopVersionId = casting?.sopFileVersionId ?? null;
     const hasSopFiles = casting ? (await tx.file.count({ where: { ownerType: 'step_type', ownerId: casting.id } })) > 0 : false;
-    if (casting && castingSopVersionId === null && !hasSopFiles && options.uploaderId && options.storage) {
+    if (
+      casting &&
+      defaultsWritten.has('casting') &&
+      castingSopVersionId === null &&
+      !hasSopFiles &&
+      options.uploaderId &&
+      options.storage
+    ) {
       const bytes = castingSopPdf();
       const storageKey = `seed/step-types/${casting.id}/casting-sop.pdf`;
       await options.storage.put(storageKey, bytes, 'application/pdf');

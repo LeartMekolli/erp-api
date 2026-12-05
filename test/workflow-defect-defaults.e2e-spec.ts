@@ -108,7 +108,7 @@ describe('workflow: defect defaults', () => {
       const response = await tenant.owner
         .post('/workflow/defects', { name: `Bad ${outcome}`, outcome, rework_to_step_type_id: tenant.casting })
         .expect(400);
-      expect(JSON.stringify(response.body)).toContain('rework_to_step_type_id');
+      expect((response.body as { errors: { path: string }[] }).errors.map((error) => error.path)).toEqual(['rework_to_step_type_id']);
     }
     const id = idOf(await tenant.owner.post('/workflow/defects', { name: 'Crack' }).expect(201));
     await tenant.owner.put(`/workflow/defects/${id}`, { name: 'Crack', outcome: 'scrap', rework_to_step_type_id: tenant.casting }).expect(400);

@@ -102,8 +102,9 @@ export class WorkflowStepTypesController {
     summary: "Replace a step type's name and defaults.",
     description:
       'Every default is set from the body: a field left out resets to empty (as on a workflow save), so send the whole ' +
-      'set. `active`, the key and the pricing setup are untouched. `sop_file_version_id` may be null or the one the step ' +
-      'type already has; any other value is a 400 on `sop_file_version_id`. A turned-off defect or rework step type, or an ' +
+      'set. `active`, the key and the pricing setup are untouched. `sop_file_version_id` may be null, the one the step ' +
+      'type already has, or a finished document uploaded to this step type (`/sop-uploads`); anything else is a 400 on ' +
+      '`sop_file_version_id`, and an unknown version is a 404. A turned-off defect or rework step type, or an ' +
       'archived skill, is a 400 on its field when newly named; one the step type already has stays, so turning one off ' +
       'never makes it impossible to save. A skill on a partner step is a 400 on `required_skill_id`. An unknown defect, ' +
       'skill or step type is a 404. A name another step type has, in any case, is a 409 `name_taken` with that `step_type`. ' +

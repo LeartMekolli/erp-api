@@ -10,11 +10,11 @@ import { stepTypeKeyFor } from '../pricing/step-types.service';
 import { assertReworkStepType } from './defects.service';
 import { assertStepTypeNameFree, stepTypeDetailInclude, toStepTypeDetail, toWorkflowStepType } from './step-type-names';
 import type { StepTypeDetailRow } from './step-type-names';
-import { defaultsUsage, stepTypeUsage } from './step-type-usage';
+import { defaultsUsage, reworkUsage, stepTypeUsage } from './step-type-usage';
 import { refineStepTypeDefaults, stepTypeDefaultsBaseSchema } from './workflow-config';
 import type { StepTypeConfig, StepTypeDefaults } from './workflow-config';
+import { isFinishedSop } from './sop-files';
 import type { StepTypeDetail, WorkflowStepTypeListItem } from './workflow-response';
-import { FINISHED } from './workflows.service';
 
 const nameSchema = z.string().trim().min(1).max(200);
 
@@ -177,8 +177,12 @@ export class WorkflowStepTypesService {
   async replace(auth: TenantAuth, id: string, input: z.infer<typeof replaceStepTypeSchema>): Promise<StepTypeDetail> {
     try {
       return await this.prisma.inTenant(auth.tenantId, async (tx) => {
-        // Locked like `update`: adding paths take it FOR SHARE, so none adds this step type mid-save.
-        await tx.$queryRaw`SELECT id FROM step_type WHERE id = ${id}::uuid FOR UPDATE`;
+        // Locked like `update`: adding paths take it FOR SHARE, so none adds this step type mid-save. The rework
+        // step types it names are locked in the same statement, in id order, so two saves naming each other wait
+        // for one another instead of deadlocking; the share lock `assertReworkStepType` takes then holds already.
+        const reworkIds = input.defects.flatMap((entry) => (entry.rework_to_step_type_id ? [entry.rework_to_step_type_id] : []));
+        const lockIds = [...new Set([id, ...reworkIds])];
+        await tx.$queryRaw`SELECT id FROM step_type WHERE id = ANY(${lockIds}::uuid[]) ORDER BY id FOR UPDATE`;
         const current = await this.find(tx, id);
         await assertStepTypeNameFree(tx, input.name, id);
         await this.checkDefaults(tx, input, defaultsOf(current));
@@ -305,8 +309,7 @@ export class WorkflowStepTypesService {
     if (!version) {
       throw new NotFoundException('SOP file version not found');
     }
-    const { kind, ownerType, ownerId } = version.file;
-    if (FINISHED.includes(version.status) && kind === 'document' && ownerType === 'step_type' && ownerId === stepTypeId) {
+    if (isFinishedSop(version, [{ type: 'step_type', id: stepTypeId }])) {
       return;
     }
     refuse([{ path: 'sop_file_version_id', message: `${name}'s instructions must be a finished upload for this step type` }]);
@@ -362,15 +365,11 @@ export class WorkflowStepTypesService {
       select: { id: true, key: true, name: true, active: true },
     });
     const usage = await stepTypeUsage(tx, [row.id]);
-    const defaults = await defaultsUsage(tx);
+    const rework = await reworkUsage(tx, row.id);
     return toStepTypeDetail(row, {
       defects: new Map(defects.map((defect) => [defect.id, defect])),
       stepTypes: new Map(stepTypes.map((stepType) => [stepType.id, stepType])),
-      usedBy: {
-        workflows: usage.get(row.id)!.workflows,
-        step_types: defaults.reworkStepTypes.get(row.id) ?? [],
-        defects: defaults.reworkDefects.get(row.id) ?? [],
-      },
+      usedBy: { workflows: usage.get(row.id)!.workflows, ...rework },
     });
   }
 

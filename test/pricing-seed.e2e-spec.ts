@@ -135,7 +135,7 @@ describe('pricing demo seed', () => {
       data: { key: string; description: string | null; outcome: string; rework_to_step_type: { key: string } | null }[];
     };
     defects.data.forEach((item) => expectDocumented(defectListItemSchema, item));
-    expect(defects.data.map((item) => [item.key, item.description, item.outcome, item.rework_to_step_type?.key ?? null]).sort()).toEqual([
+    expect(defects.data.map((item) => [item.key, item.description, item.outcome, item.rework_to_step_type?.key ?? null])).toEqual([
       ['crack', "A split through the part; it can't be repaired.", 'scrap', null],
       ['porosity', 'Small holes or voids in a cast surface.', 'rework', 'casting'],
       ['scratch', 'A visible line or mark on a finished surface.', 'rework', null],

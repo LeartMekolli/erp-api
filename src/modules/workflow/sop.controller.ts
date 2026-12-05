@@ -16,7 +16,7 @@ const idSchema = z.uuid();
 const keySchema = z.string().min(1).max(100);
 
 /** What a step's instructions upload takes: a name, a type and a size; it is always a `document`. */
-export const sopUploadSchema =(maxBytes: number) => uploadSchemas(maxBytes).version;
+export const sopUploadSchema = (maxBytes: number) => uploadSchemas(maxBytes).version;
 
 /**
  * Step instructions (SOPs). People who edit workflows upload them here without needing the files routes; the

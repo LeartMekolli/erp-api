@@ -13,6 +13,8 @@ import { pricingChanges, toRunRule, toRunsColumn } from './applicable-steps';
 import type { RunnableStep, RunRule } from './applicable-steps';
 import { payoutStepId } from './partner-steps';
 import type { DoneBy } from './partner-steps';
+import { isFinishedSop } from './sop-files';
+import type { SopOwner } from './sop-files';
 import { defaultsUsage, inactiveStepTypes } from './step-type-usage';
 import { runRuleOf } from './workflow-config';
 import type { StepConfig, WorkflowStepsInput } from './workflow-config';
@@ -28,8 +30,6 @@ import type {
 } from './workflow-response';
 
 const nameSchema = z.string().trim().min(1).max(200);
-/** A finished upload: completing queues file.measure, which moves even a PDF on to measuring, then measured. */
-export const FINISHED =['uploaded', 'measuring', 'measured'];
 
 export const createWorkflowSchema = z.object({
   /** Left out: made from the name, numbered when taken (`cast_rings`, `cast_rings_2`). */
@@ -492,10 +492,11 @@ export class WorkflowsService {
     const unfit = input.steps.flatMap((step, stepAt) => {
       const sop = step.sop_file_version_id ? sops.get(step.sop_file_version_id)! : null;
       if (!sop || currentSops.get(step.key) === step.sop_file_version_id) return [];
-      const { kind, ownerType, ownerId } = sop.file;
-      const owned =
-        (ownerType === 'workflow' && ownerId === workflowId) || (ownerType === 'step_type' && ownerId === step.step_type_id);
-      if (FINISHED.includes(sop.status) && kind === 'document' && owned) return [];
+      const owners: SopOwner[] = [
+        { type: 'workflow', id: workflowId },
+        { type: 'step_type', id: step.step_type_id },
+      ];
+      if (isFinishedSop(sop, owners)) return [];
       return [
         {
           path: `steps.${stepAt}.sop_file_version_id`,

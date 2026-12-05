@@ -311,8 +311,8 @@ describe('workflow: step type defaults', () => {
         defects: [{ defect_id: porosity, outcome: 'scrap', rework_to_step_type_id: casting }],
       })
       .expect(400);
-    expect(JSON.stringify(scrap.body)).toContain('rework_to_step_type_id');
-    await tenant.owner
+    expect(paths(scrap)).toEqual(['defects.0.rework_to_step_type_id']);
+    const twice = await tenant.owner
       .post('/workflow/step-types', {
         name: 'B',
         defects: [
@@ -321,6 +321,7 @@ describe('workflow: step type defaults', () => {
         ],
       })
       .expect(400);
+    expect(paths(twice)).toEqual(['defects']);
   });
 
   it('turning off what defaults name is never blocked', async () => {

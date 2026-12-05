@@ -102,6 +102,19 @@ function addTo(map: Map<string, NamedRef[]>, id: string, ref: NamedRef): void {
   }
 }
 
+/**
+ * The other step types and the defects whose defaults send rework to one step type: `defaultsUsage`'s
+ * `reworkStepTypes` and `reworkDefects` for one id, without reading every row. Sorted by name, then id.
+ */
+export async function reworkUsage(tx: Prisma.TransactionClient, stepTypeId: string): Promise<{ step_types: NamedRef[]; defects: NamedRef[] }> {
+  const stepTypes = await tx.$queryRaw<NamedRef[]>`
+    SELECT id, key, name FROM step_type
+    WHERE id <> ${stepTypeId}::uuid
+      AND config->'defects' @> jsonb_build_array(jsonb_build_object('rework_to_step_type_id', ${stepTypeId}::text))`;
+  const defects = await tx.defect.findMany({ where: { reworkStepTypeId: stepTypeId }, select: { id: true, key: true, name: true } });
+  return { step_types: [...stepTypes].sort(byName), defects: [...defects].sort(byName) };
+}
+
 /** The step type and defect defaults that point at defects, step types and skills. Two queries, however many rows. */
 export async function defaultsUsage(tx: Prisma.TransactionClient): Promise<DefaultsUsage> {
   const stepTypes = await tx.stepType.findMany({ select: { id: true, key: true, name: true, requiredSkillId: true, config: true } });
@@ -120,7 +133,12 @@ export async function defaultsUsage(tx: Prisma.TransactionClient): Promise<Defau
     const listed = (stepType.config as unknown as StepTypeConfig).defects ?? [];
     // A set each, so a step type naming a defect or a rework step twice shows once.
     const defectIds = new Set(listed.map((defect) => defect.defect_id));
-    const reworkIds = new Set(listed.flatMap((defect) => (defect.rework_to_step_type_id ? [defect.rework_to_step_type_id] : [])));
+    // A step type sending rework back to itself doesn't list itself as a user.
+    const reworkIds = new Set(
+      listed.flatMap((defect) =>
+        defect.rework_to_step_type_id && defect.rework_to_step_type_id !== stepType.id ? [defect.rework_to_step_type_id] : [],
+      ),
+    );
     defectIds.forEach((id) => addTo(usage.defectStepTypes, id, ref));
     reworkIds.forEach((id) => addTo(usage.reworkStepTypes, id, ref));
     if (stepType.requiredSkillId) {
