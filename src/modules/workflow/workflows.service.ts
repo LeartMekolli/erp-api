@@ -29,7 +29,7 @@ import type {
 
 const nameSchema = z.string().trim().min(1).max(200);
 /** A finished upload: completing queues file.measure, which moves even a PDF on to measuring, then measured. */
-const FINISHED = ['uploaded', 'measuring', 'measured'];
+export const FINISHED =['uploaded', 'measuring', 'measured'];
 
 export const createWorkflowSchema = z.object({
   /** Left out: made from the name, numbered when taken (`cast_rings`, `cast_rings_2`). */
@@ -435,7 +435,7 @@ export class WorkflowsService {
    * defect can't be added to a step, but a step that has it in the current version keeps it: turning a
    * defect off must not make a workflow impossible to save. `current` is what the current version has: its
    * steps' config by key, its step types, and its steps' instructions by key. A step's instructions must be a
-   * finished upload of this workflow, unless the step already has them in the current version.
+   * finished upload of this workflow or of the step's own step type, unless the step already has them in the current version.
    */
   private async checkReferences(
     tx: Prisma.TransactionClient,
@@ -493,8 +493,15 @@ export class WorkflowsService {
       const sop = step.sop_file_version_id ? sops.get(step.sop_file_version_id)! : null;
       if (!sop || currentSops.get(step.key) === step.sop_file_version_id) return [];
       const { kind, ownerType, ownerId } = sop.file;
-      if (FINISHED.includes(sop.status) && kind === 'document' && ownerType === 'workflow' && ownerId === workflowId) return [];
-      return [{ path: `steps.${stepAt}.sop_file_version_id`, message: `${step.name}'s instructions must be a finished upload for this workflow` }];
+      const owned =
+        (ownerType === 'workflow' && ownerId === workflowId) || (ownerType === 'step_type' && ownerId === step.step_type_id);
+      if (FINISHED.includes(sop.status) && kind === 'document' && owned) return [];
+      return [
+        {
+          path: `steps.${stepAt}.sop_file_version_id`,
+          message: `${step.name}'s instructions must be a finished upload for this workflow or its step type`,
+        },
+      ];
     });
     if (unfit.length > 0) {
       throw new BadRequestException({ message: unfit.map((error) => error.message).join('; '), errors: unfit });

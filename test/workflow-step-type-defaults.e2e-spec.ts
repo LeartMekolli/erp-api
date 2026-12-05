@@ -6,6 +6,7 @@ import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { newId } from '../src/common/ids/uuid';
 import { PrismaService } from '../src/database/prisma.service';
+import { downloadUrlResponseSchema, startUploadResponseSchema, versionResponseSchema } from '../src/modules/files/file-response';
 import { AccessTokenService } from '../src/modules/identity/access-token.service';
 import {
   stepTypeDetailSchema,
@@ -15,6 +16,7 @@ import {
 } from '../src/modules/workflow/workflow-response';
 import { expectDocumented } from './documented';
 import { createTestTenant, createTestUser, deleteTestTenants } from './factories';
+import { putToSignedUrl } from './storage';
 
 describe('workflow: step type defaults', () => {
   let app: INestApplication;
@@ -392,12 +394,114 @@ describe('workflow: step type defaults', () => {
     ]);
   });
 
-  it('refuses any other instructions file on a save until the step type has uploads', async () => {
+  const pdf = Buffer.from('%PDF-1.4 casting instructions');
+  interface Started {
+    file: { id: string };
+    version: { id: string };
+    upload: { url: string; headers: Record<string, string> };
+  }
+
+  /** Starts, uploads and completes an instructions document through a step type's routes. */
+  async function finishedSop(tenant: Tenant, stepTypeId: string, name = 'Casting SOP.pdf') {
+    const started = (
+      await tenant.owner
+        .post(`/workflow/step-types/${stepTypeId}/sop-uploads`, { name, content_type: 'application/pdf', size: pdf.length })
+        .expect(201)
+    ).body as Started;
+    expectDocumented(startUploadResponseSchema, started);
+    const sent = await putToSignedUrl(started.upload.url, pdf, started.upload.headers);
+    await sent.arrayBuffer();
+    expect(sent.status).toBe(200);
+    const path = `/workflow/step-types/${stepTypeId}/sop-uploads/${started.file.id}/versions/${started.version.id}/complete`;
+    expectDocumented(versionResponseSchema, (await tenant.owner.post(path, {}).expect(200)).body);
+    return { fileId: started.file.id, versionId: started.version.id, completePath: path };
+  }
+
+  it("uploads, sets and downloads a step type's SOP", async () => {
     const tenant = await freshTenant();
     const id = await stepType(tenant, 'Casting');
-    const refused = await tenant.owner.put(`/workflow/step-types/${id}`, { name: 'Casting', sop_file_version_id: newId() }).expect(400);
-    expect(paths(refused)).toEqual(['sop_file_version_id']);
-    await tenant.owner.put(`/workflow/step-types/${id}`, { name: 'Casting', sop_file_version_id: null }).expect(200);
+    await tenant.owner.get(`/workflow/step-types/${id}/sop`).expect(404);
+
+    const sop = await finishedSop(tenant, id);
+    // Completing again is fine and records nothing more.
+    await tenant.owner.post(sop.completePath, {}).expect(200);
+    const entries = await prisma.inTenant(tenant.id, (tx) =>
+      tx.auditEntry.findMany({ where: { action: 'workflow.changed', subjectType: 'step_type', subjectId: id } }),
+    );
+    expect(entries).toHaveLength(1);
+    expect(entries[0].after).toMatchObject({ sop_file_version_id: sop.versionId });
+
+    const saved = await tenant.owner.put(`/workflow/step-types/${id}`, { name: 'Casting', sop_file_version_id: sop.versionId }).expect(200);
+    expectDocumented(stepTypeDetailSchema, saved.body);
+    expect(saved.body).toMatchObject({
+      sop_file_version_id: sop.versionId,
+      sop: { file_id: sop.fileId, file_version_id: sop.versionId, name: 'Casting SOP.pdf' },
+    });
+    const listed = (await tenant.reader.get('/workflow/step-types').expect(200)).body as { data: { id: string; has_sop: boolean }[] };
+    expect(listed.data.find((row) => row.id === id)?.has_sop).toBe(true);
+
+    const link = await tenant.reader.get(`/workflow/step-types/${id}/sop`).expect(200);
+    expectDocumented(downloadUrlResponseSchema, link.body);
+    expect((link.body as { url: string }).url).toEqual(expect.any(String));
+
+    // Naming the one it has again is fine; a save that leaves it out clears it, like every other default.
+    await tenant.owner.put(`/workflow/step-types/${id}`, { name: 'Casting', sop_file_version_id: sop.versionId }).expect(200);
+    const cleared = await tenant.owner.put(`/workflow/step-types/${id}`, { name: 'Casting' }).expect(200);
+    expect(cleared.body).toMatchObject({ sop_file_version_id: null, sop: null });
+  });
+
+  it('refuses another step type\'s SOP, a workflow\'s and an unfinished one', async () => {
+    const tenant = await freshTenant();
+    const casting = await stepType(tenant, 'Casting');
+    const polishing = await stepType(tenant, 'Polishing');
+    const refuse = async (version: string) => {
+      const response = await tenant.owner.put(`/workflow/step-types/${casting}`, { name: 'Casting', sop_file_version_id: version }).expect(400);
+      expect(paths(response)).toEqual(['sop_file_version_id']);
+      expect((response.body as { errors: { message: string }[] }).errors[0].message).toBe(
+        "Casting's instructions must be a finished upload for this step type",
+      );
+    };
+
+    await refuse((await finishedSop(tenant, polishing)).versionId);
+
+    const workflow = idOf(await tenant.owner.post('/workflow/workflows', { name: 'Cast rings' }).expect(201));
+    const started = (
+      await tenant.owner
+        .post(`/workflow/workflows/${workflow}/sop-uploads`, { name: 'Flow.pdf', content_type: 'application/pdf', size: pdf.length })
+        .expect(201)
+    ).body as Started;
+    const sent = await putToSignedUrl(started.upload.url, pdf, started.upload.headers);
+    await sent.arrayBuffer();
+    await tenant.owner.post(`/workflow/workflows/${workflow}/sop-uploads/${started.file.id}/versions/${started.version.id}/complete`, {}).expect(200);
+    await refuse(started.version.id);
+
+    // Started for this step type, never completed.
+    const pending = (
+      await tenant.owner
+        .post(`/workflow/step-types/${casting}/sop-uploads`, { name: 'Pending.pdf', content_type: 'application/pdf', size: pdf.length })
+        .expect(201)
+    ).body as Started;
+    await refuse(pending.version.id);
+
+    const unknown = await tenant.owner.put(`/workflow/step-types/${casting}`, { name: 'Casting', sop_file_version_id: newId() }).expect(404);
+    expect((unknown.body as { detail: string }).detail).toBe('SOP file version not found');
+    await tenant.owner.put(`/workflow/step-types/${casting}`, { name: 'Casting', sop_file_version_id: null }).expect(200);
+  });
+
+  it('keeps the SOP routes to workflow editors and step types of the workspace', async () => {
+    const tenant = await freshTenant();
+    const other = await freshTenant();
+    const id = await stepType(tenant, 'Casting');
+    const sop = await finishedSop(tenant, id);
+    const body = { name: 'Casting SOP.pdf', content_type: 'application/pdf', size: pdf.length };
+    await tenant.reader.post(`/workflow/step-types/${id}/sop-uploads`, body).expect(403);
+    await tenant.reader.post(sop.completePath, {}).expect(403);
+    await tenant.owner.put(`/workflow/step-types/${id}`, { name: 'Casting', sop_file_version_id: sop.versionId }).expect(200);
+    await tenant.reader.get(`/workflow/step-types/${id}/sop`).expect(200);
+    await tenant.owner.post(`/workflow/step-types/${newId()}/sop-uploads`, body).expect(404);
+    await tenant.owner.post(`/workflow/step-types/${newId()}/sop-uploads/${sop.fileId}/versions/${sop.versionId}/complete`, {}).expect(404);
+    await other.owner.post(`/workflow/step-types/${id}/sop-uploads`, body).expect(404);
+    await other.owner.get(`/workflow/step-types/${id}/sop`).expect(404);
   });
 
   it('lets read-only users read but not change', async () => {

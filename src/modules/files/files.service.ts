@@ -45,10 +45,11 @@ export interface NewUpload {
  * export's id; Orders 3 spec, goal 10), is reached only through the exports
  * routes, by those they are for. A partner's files (its QC photos) are not private: staff see them on
  * the transitions they were attached to. A workflow's files (its steps' instructions) are not private either:
- * partners open them from their jobs.
+ * partners open them from their jobs. Nor are a step type's files (its instructions, which workflow steps of
+ * that type may use).
  */
 export interface FileOwner {
-  type: 'customer' | 'partner' | 'user' | 'report' | 'workflow';
+  type: 'customer' | 'partner' | 'user' | 'report' | 'workflow' | 'step_type';
   id: string;
 }
 
@@ -113,6 +114,9 @@ export class FilesService implements OnModuleInit {
       }
       if (owner?.type === 'workflow' && !(await tx.workflow.findUnique({ where: { id: owner.id }, select: { id: true } }))) {
         throw new NotFoundException('Workflow not found');
+      }
+      if (owner?.type === 'step_type' && !(await tx.stepType.findUnique({ where: { id: owner.id }, select: { id: true } }))) {
+        throw new NotFoundException('Step type not found');
       }
       const file = await tx.file.create({
         data: {
@@ -304,10 +308,24 @@ export class FilesService implements OnModuleInit {
    * request holds the claim, returns the version as it is.
    */
   async complete(tenantId: string, fileId: string, versionId: string, owner?: FileOwner): Promise<VersionResponse> {
+    return (await this.completeReporting(tenantId, fileId, versionId, owner)).version;
+  }
+
+  /**
+   * `complete`, saying whether this call is the one that finished the version: true only when it claimed the
+   * version from `pending` and moved it to `uploaded`. A repeat, or a call that lost the claim, is false, so
+   * a caller can audit the completion once.
+   */
+  async completeReporting(
+    tenantId: string,
+    fileId: string,
+    versionId: string,
+    owner?: FileOwner,
+  ): Promise<{ version: VersionResponse; completedNow: boolean }> {
     // The owner is checked once, here; the file's owner never changes.
     const version = await this.findVersion(tenantId, fileId, versionId, owner);
     if (version.status !== 'pending') {
-      return toVersionResponse(version);
+      return { version: toVersionResponse(version), completedNow: false };
     }
 
     const uploadKey = uploadKeyFor(version.storageKey);
@@ -316,7 +334,7 @@ export class FilesService implements OnModuleInit {
       // A concurrent request may have completed it meanwhile and deleted the upload key.
       const current = await this.findVersion(tenantId, fileId, versionId);
       if (current.status !== 'pending') {
-        return toVersionResponse(current);
+        return { version: toVersionResponse(current), completedNow: false };
       }
       throw new ConflictException('Upload not found');
     }
@@ -328,7 +346,7 @@ export class FilesService implements OnModuleInit {
       claimRow(tx, 'file_version', versionId, ['pending'], 'completing'),
     );
     if (!claimed) {
-      return toVersionResponse(await this.findVersion(tenantId, fileId, versionId));
+      return { version: toVersionResponse(await this.findVersion(tenantId, fileId, versionId)), completedNow: false };
     }
 
     try {
@@ -363,7 +381,7 @@ export class FilesService implements OnModuleInit {
     });
     if (!won) {
       // The sweeper took the claim back while this ran; whoever holds it now finishes.
-      return toVersionResponse(current);
+      return { version: toVersionResponse(current), completedNow: false };
     }
 
     // After the commit, so the job never finds the version still completing. A
@@ -386,7 +404,7 @@ export class FilesService implements OnModuleInit {
         `Could not delete upload key of version ${versionId}: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
-    return toVersionResponse(current);
+    return { version: toVersionResponse(current), completedNow: true };
   }
 
   /** A short-lived GET (plan S4, S8), once the upload has been completed. */

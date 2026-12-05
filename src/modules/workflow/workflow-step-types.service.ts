@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { PrismaService } from '../../database/prisma.service';
 import type { Prisma } from '../../generated/prisma/client';
 import { AuditService } from '../audit/audit.service';
+import { FilesService } from '../files/files.service';
 import type { TenantAuth } from '../identity/auth-context';
 import { conflictOnDuplicate } from '../pricing/decimals';
 import { stepTypeKeyFor } from '../pricing/step-types.service';
@@ -13,6 +14,7 @@ import { defaultsUsage, stepTypeUsage } from './step-type-usage';
 import { refineStepTypeDefaults, stepTypeDefaultsBaseSchema } from './workflow-config';
 import type { StepTypeConfig, StepTypeDefaults } from './workflow-config';
 import type { StepTypeDetail, WorkflowStepTypeListItem } from './workflow-response';
+import { FINISHED } from './workflows.service';
 
 const nameSchema = z.string().trim().min(1).max(200);
 
@@ -75,6 +77,7 @@ export class WorkflowStepTypesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
+    private readonly files: FilesService,
   ) {}
 
   /** Every step type by name, for picking a workflow step's type, with where each is used; no position, summary group or prices. */
@@ -179,7 +182,7 @@ export class WorkflowStepTypesService {
         const current = await this.find(tx, id);
         await assertStepTypeNameFree(tx, input.name, id);
         await this.checkDefaults(tx, input, defaultsOf(current));
-        this.checkSop(input.name, input.sop_file_version_id, current.sopFileVersionId);
+        await this.checkSop(tx, id, input.name, input.sop_file_version_id, current.sopFileVersionId);
         const before = await this.detail(tx, current);
         const row = await tx.stepType.update({
           where: { id },
@@ -282,14 +285,59 @@ export class WorkflowStepTypesService {
   }
 
   /**
-   * Instructions on a step type: for now only none, or the ones it already has. Uploading and naming a
-   * finished upload of its own comes with the step type SOP routes.
+   * Instructions on a step type: none, the ones it already has, or a finished document upload owned by this
+   * step type. An unknown version is a 404; one that is not fit is a 400 on `sop_file_version_id`.
    */
-  private checkSop(name: string, sopFileVersionId: string | null, currentId: string | null): void {
+  private async checkSop(
+    tx: Prisma.TransactionClient,
+    stepTypeId: string,
+    name: string,
+    sopFileVersionId: string | null,
+    currentId: string | null,
+  ): Promise<void> {
     if (sopFileVersionId === null || sopFileVersionId === currentId) {
       return;
     }
+    const version = await tx.fileVersion.findUnique({
+      where: { id: sopFileVersionId },
+      select: { status: true, file: { select: { kind: true, ownerType: true, ownerId: true } } },
+    });
+    if (!version) {
+      throw new NotFoundException('SOP file version not found');
+    }
+    const { kind, ownerType, ownerId } = version.file;
+    if (FINISHED.includes(version.status) && kind === 'document' && ownerType === 'step_type' && ownerId === stepTypeId) {
+      return;
+    }
     refuse([{ path: 'sop_file_version_id', message: `${name}'s instructions must be a finished upload for this step type` }]);
+  }
+
+  /** 404 unless the step type exists in the workspace. */
+  async assertExists(tenantId: string, id: string): Promise<void> {
+    await this.prisma.inTenant(tenantId, async (tx) => {
+      await this.find(tx, id);
+    });
+  }
+
+  /** Audits a finished instructions upload for a step type. */
+  async recordSopUpload(auth: TenantAuth, id: string, fileId: string, fileVersionId: string): Promise<void> {
+    await this.prisma.inTenant(auth.tenantId, (tx) =>
+      this.audit.record(tx, {
+        actor: { type: 'user', id: auth.userId },
+        action: 'workflow.changed',
+        subject: { type: 'step_type', id },
+        after: { sop_file_id: fileId, sop_file_version_id: fileVersionId },
+      }),
+    );
+  }
+
+  /** A short-lived link to the step type's instructions. A step type without any is a 404. */
+  async sop(tenantId: string, id: string): Promise<{ url: string; expires_at: string }> {
+    const sop = await this.prisma.inTenant(tenantId, async (tx) => (await this.find(tx, id)).sopFileVersion);
+    if (!sop) {
+      throw new NotFoundException('Step type instructions not found');
+    }
+    return this.files.downloadUrl(tenantId, sop.fileId, sop.id);
   }
 
   private async find(tx: Prisma.TransactionClient, id: string): Promise<StepTypeDetailRow> {
