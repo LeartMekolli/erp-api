@@ -4,8 +4,44 @@ import { emailSchema } from '../modules/identity/email';
 /** A DNS label: the slug is the tenant's login subdomain (F5). */
 const SLUG = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
-/** Subdomains the platform keeps for itself. */
-const RESERVED_SLUGS = new Set(['www', 'api', 'admin', 'app', 'platform', 'static', 'mail']);
+/**
+ * Names the platform keeps for itself: its own subdomains, and the web app's first path parts. Without
+ * subdomains, email links are `<WEB_URL>/<slug>/...`, and the web app reads a first path part it owns as
+ * its own page, so a workspace named like one would get links that open that page instead.
+ */
+const RESERVED_SLUGS: ReadonlySet<string> = new Set([
+  // Subdomains
+  'www',
+  'api',
+  'admin',
+  'app',
+  'platform',
+  'static',
+  'mail',
+  // The web app's pages
+  'sign-in',
+  'forgot-password',
+  'reset-password',
+  'accept-invitation',
+  'partner-portal',
+  'session',
+  'orders',
+  'billing',
+  'dashboard',
+  'production',
+  'partners',
+  'customers',
+  'claims',
+  'catalog',
+  'pricing',
+  'workflows',
+  'steps',
+  'defects',
+  'payments',
+  'reports',
+  'settings',
+  'help',
+]);
 
 const CURRENCIES = new Set(Intl.supportedValuesOf('currency'));
 
