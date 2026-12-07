@@ -34,9 +34,13 @@ describe('tenant input', () => {
     },
   );
 
-  it.each(['www', 'api', 'admin'])('rejects the reserved slug %s', (slug) => {
-    expect(() => createTenantSchema.parse({ ...valid, slug })).toThrow(ZodError);
-  });
+  // The web app's own first path parts too: links are `<WEB_URL>/<slug>/...` without subdomains.
+  it.each(['www', 'api', 'admin', 'orders', 'steps', 'settings', 'sign-in', 'accept-invitation'])(
+    'rejects the reserved slug %s',
+    (slug) => {
+      expect(() => createTenantSchema.parse({ ...valid, slug })).toThrow(ZodError);
+    },
+  );
 
   it('trims the name and rejects a blank one', () => {
     expect(createTenantSchema.parse({ ...valid, name: '  Example  ' }).name).toBe('Example');

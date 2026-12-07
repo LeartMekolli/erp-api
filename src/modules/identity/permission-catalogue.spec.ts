@@ -28,6 +28,14 @@ describe('permission catalogue', () => {
     expect(PERMISSION_CATALOGUE['pricing.read'].requires).toEqual(['catalog.read']);
   });
 
+  it('requires seeing workflows to edit pricing, since a newly priced step reaches quotes through workflow versions', () => {
+    expect(PERMISSION_CATALOGUE['pricing.write'].requires).toEqual(['pricing.read', 'workflow.read']);
+  });
+
+  it('requires the catalog to edit workflows, since a run rule names option values', () => {
+    expect(PERMISSION_CATALOGUE['workflow.write'].requires).toEqual(['workflow.read', 'catalog.read']);
+  });
+
   it('marks exactly the sensitive permissions', () => {
     const sensitive = entries.filter(([, info]) => info.sensitive).map(([key]) => key);
     expect(sensitive.sort()).toEqual(

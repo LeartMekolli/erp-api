@@ -150,7 +150,9 @@ export const PERMISSION_CATALOGUE = {
     name: 'Edit pricing',
     description: 'Lets someone change the pricing setup.',
     sensitive: false,
-    requires: ['pricing.read'],
+    // Whether a step is priced reaches quotes only through workflow versions saved afterwards, so whoever
+    // switches it needs to see which workflows use the step.
+    requires: ['pricing.read', 'workflow.read'],
   },
   'quote.create': {
     area: 'pricing',
@@ -185,7 +187,8 @@ export const PERMISSION_CATALOGUE = {
     name: 'Edit workflows',
     description: 'Lets someone change workflows and record defects.',
     sensitive: false,
-    requires: ['workflow.read'],
+    // A step's run rule names option values, which only the catalog lists.
+    requires: ['workflow.read', 'catalog.read'],
   },
   'workflow.move': {
     area: 'production',
