@@ -7,7 +7,12 @@ import type { TenantAuth } from '../identity/auth-context';
 import { RequirePermission } from '../identity/route-markers';
 import { listStepTypesQuerySchema } from '../workflow/step-type-names';
 import { stepTypeNameTakenResponseSchema } from '../workflow/workflow-response';
-import { pricingProfileResponseSchema, stepTypeListItemSchema, stepTypeResponseSchema } from './pricing-response';
+import {
+  pricingProfileResponseSchema,
+  stepTypeHasPricesResponseSchema,
+  stepTypeListItemSchema,
+  stepTypeResponseSchema,
+} from './pricing-response';
 import type { PricingProfileResponse, StepTypeListItem, StepTypeResponse } from './pricing-response';
 import {
   PricingProfileService,
@@ -70,14 +75,19 @@ export class StepTypesController {
   @ApiDoc({
     summary: "Change a step type's name, position or summary group.",
     description:
-      'A step type with a step price stays priced: `summary_group: null` is then a 409. ' +
+      'A step type with a step price stays priced: `summary_group: null` is then a 409 `step_type_has_prices`. ' +
       'Whether a step type is priced is saved with each workflow version, so pricing or unpricing one ' +
       'reaches quotes only through workflow versions saved afterwards; re-saving such a workflow is then ' +
       'a pricing change and needs `pricing.write`. ' +
       'A name another step type has, in any case, is a 409 `name_taken` with that `step_type`.',
     body: updateStepTypeSchema,
     response: stepTypeResponseSchema,
-    errors: [400, 404, { status: 409, schema: stepTypeNameTakenResponseSchema }],
+    errors: [
+      400,
+      404,
+      { status: 409, schema: stepTypeNameTakenResponseSchema },
+      { status: 409, schema: stepTypeHasPricesResponseSchema },
+    ],
   })
   @RequirePermission('pricing.write')
   @Patch('step-types/:id')
