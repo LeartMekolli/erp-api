@@ -138,7 +138,10 @@ export class StepTypesService {
           throw new NotFoundException('Step type not found');
         }
         if (patch.summary_group === null && current.summaryGroup !== null && (await this.inUse(tx, id))) {
-          throw new ConflictException(`${current.name} has a step price, so it stays priced`);
+          throw new ConflictException({
+            code: 'step_type_has_prices',
+            message: `${current.name} has a step price, so it stays priced`,
+          });
         }
         if (patch.name !== undefined) {
           await assertStepTypeNameFree(tx, patch.name, id);

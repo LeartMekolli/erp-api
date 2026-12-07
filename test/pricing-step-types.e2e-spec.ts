@@ -5,7 +5,12 @@ import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { PrismaService } from '../src/database/prisma.service';
 import { AccessTokenService } from '../src/modules/identity/access-token.service';
-import { pricingProfileResponseSchema, stepTypeListItemSchema, stepTypeResponseSchema } from '../src/modules/pricing/pricing-response';
+import {
+  pricingProfileResponseSchema,
+  stepTypeHasPricesResponseSchema,
+  stepTypeListItemSchema,
+  stepTypeResponseSchema,
+} from '../src/modules/pricing/pricing-response';
 import type { StepTypeListItem } from '../src/modules/pricing/pricing-response';
 import { stepTypeNameTakenResponseSchema } from '../src/modules/workflow/workflow-response';
 import { expectDocumented } from './documented';
@@ -128,7 +133,8 @@ describe('pricing: step types and the pricing profile', () => {
     await tenant.owner.put(`/pricing/step-types/${id}/prices`, { failure_percent: '0', blocks: [{ kind: 'fixed', amount: '5' }] }).expect(200);
 
     const refused = await tenant.owner.patch(`/pricing/step-types/${id}`, { summary_group: null }).expect(409);
-    expect((refused.body as { detail: string }).detail).toBe('Casting has a step price, so it stays priced');
+    expectDocumented(stepTypeHasPricesResponseSchema, refused.body);
+    expect(refused.body).toMatchObject({ code: 'step_type_has_prices', detail: 'Casting has a step price, so it stays priced' });
   });
 
   it('refuses a name another step type has on create and rename', async () => {

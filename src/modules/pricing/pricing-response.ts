@@ -84,6 +84,16 @@ export const stepPriceRefusedResponseSchema = z.strictObject({
 });
 export type StepPriceRefusedResponse = z.infer<typeof stepPriceRefusedResponseSchema>;
 
+/** 409 when `summary_group: null` would unprice a step type that still has a step price. */
+export const stepTypeHasPricesResponseSchema = z.strictObject({
+  type: z.string(),
+  title: z.string(),
+  status: z.literal(409),
+  detail: z.string(),
+  code: z.literal('step_type_has_prices'),
+});
+export type StepTypeHasPricesResponse = z.infer<typeof stepTypeHasPricesResponseSchema>;
+
 export const marginOverrideResponseSchema = z.strictObject({
   /** Set when the override is a category's; then `product_id` is null, and the other way round. */
   category_id: z.uuid().nullable(),
