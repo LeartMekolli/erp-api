@@ -34,6 +34,7 @@ import type {
   BreakdownJson,
   QuoteInputs,
   QuoteMaterial,
+  QuotePreviewBreakdown,
   QuotePrice,
   QuoteRefusal,
   QuoteResponse,
@@ -380,19 +381,37 @@ export class QuotesService {
     }
   }
 
-  /** As `create`, with nothing saved: the price a customer would be quoted, such as with a workshop it may pick. */
+  /**
+   * As `create`, with nothing saved (no quote, no audit entry): the price a customer would be quoted,
+   * such as with a workshop it may pick. Without a context the quote is internal. `breakdown` is the
+   * staff view, only built with `withBreakdown`, else null.
+   */
   async preview(
     auth: Requester,
-    body: CustomerQuoteRequest,
-    context: QuoteContext,
+    body: CustomerQuoteRequest & { customer_group?: string },
+    context?: QuoteContext,
     partner?: PartnerChoice,
-  ): Promise<{ accepted: true; price: QuotePrice } | { accepted: false; reasons: QuoteRefusal[] }> {
+    withBreakdown = false,
+  ): Promise<{ accepted: true; price: QuotePrice; breakdown: QuotePreviewBreakdown | null } | { accepted: false; reasons: QuoteRefusal[] }> {
     return this.prisma.inTenant(auth.tenantId, async (tx) => {
       const priced = await this.priceRequest(tx, auth.tenantId, body, context, partner);
       if (!priced.accepted) {
         return { accepted: false, reasons: priced.reasons };
       }
       const price = linePrice(priced.result, priced.parts, body.quantity);
+      let breakdown: QuotePreviewBreakdown | null = null;
+      if (withBreakdown) {
+        breakdown = {
+          ...breakdownJson(priced.result.breakdown, priced.result.evaluation),
+          parts: priced.parts.map((part) => ({
+            position: part.position,
+            product: part.product,
+            quantity: part.quantity,
+            unit_price: part.result.breakdown.unitPrice.toFixed(2),
+            total: part.result.breakdown.total.toFixed(2),
+          })),
+        };
+      }
       return {
         accepted: true,
         price: {
@@ -401,6 +420,7 @@ export class QuotesService {
           unit_price: price.unitPrice.toFixed(2),
           total: price.total.toFixed(2),
         },
+        breakdown,
       };
     });
   }

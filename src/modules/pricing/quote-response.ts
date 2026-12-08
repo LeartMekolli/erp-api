@@ -126,6 +126,24 @@ export const breakdownSchema = z.strictObject({
 });
 export type BreakdownJson = z.infer<typeof breakdownSchema>;
 
+/** The breakdown of a price that was not saved: an assembly's parts have no quotes, so no `quote_id`. */
+export const quotePreviewBreakdownSchema = breakdownSchema.extend({
+  parts: z.array(breakdownSchema.shape.parts.element.omit({ quote_id: true })),
+});
+export type QuotePreviewBreakdown = z.infer<typeof quotePreviewBreakdownSchema>;
+
+/** A price worked out and not saved. `breakdown` is the staff view, null without `pricing.read`. */
+export const quotePreviewAcceptedSchema = z.strictObject({
+  accepted: z.literal(true),
+  price: quotePriceSchema,
+  breakdown: quotePreviewBreakdownSchema.nullable(),
+});
+export type QuotePreviewAccepted = z.infer<typeof quotePreviewAcceptedSchema>;
+
+/** A price not saved, or why the configuration cannot be priced: both a 200. */
+export const quotePreviewResultSchema = z.discriminatedUnion('accepted', [quotePreviewAcceptedSchema, quoteRefusedResponseSchema]);
+export type QuotePreviewResult = z.infer<typeof quotePreviewResultSchema>;
+
 export const quoteInputsSchema = z.strictObject({
   /** Every answered group's value key by group key, defaults included. */
   options: z.record(z.string(), z.string()),

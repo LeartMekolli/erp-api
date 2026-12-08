@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Query, Res } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { z } from 'zod';
 import { pageSchema, paginationQuerySchema } from '../../common/pagination/page';
@@ -11,10 +11,16 @@ import { RequirePermission } from '../identity/route-markers';
 import { AdjustmentsService } from './adjustments.service';
 import { speedChoicesResponseSchema } from './pricing-response';
 import type { SpeedChoicesResponse } from './pricing-response';
-import { quoteAcceptedResponseSchema, quoteRefusedResponseSchema, quoteResponseSchema, quoteSummaryResponseSchema } from './quote-response';
-import type { QuoteResponse, QuoteResultResponse, QuoteSummaryResponse } from './quote-response';
+import {
+  quoteAcceptedResponseSchema,
+  quotePreviewResultSchema,
+  quoteRefusedResponseSchema,
+  quoteResponseSchema,
+  quoteSummaryResponseSchema,
+} from './quote-response';
+import type { QuotePreviewResult, QuoteResponse, QuoteResultResponse, QuoteSummaryResponse } from './quote-response';
 import { QuotesService, quoteRequestSchema } from './quotes.service';
-import type { QuoteRequest } from './quotes.service';
+import type { PartnerChoice, QuoteRequest } from './quotes.service';
 
 const idSchema = z.uuid();
 const idParam = new ZodValidationPipe(idSchema);
@@ -64,6 +70,35 @@ export class QuotesController {
     const result = await this.quotes.create(auth, request, context, partner);
     res.status(result.accepted ? 201 : 200);
     return result;
+  }
+
+  @ApiDoc({
+    summary: 'Price a configuration of a product without saving anything.',
+    description:
+      'Takes the same body as saving a quote and answers the price it would get, for trying a configuration out: ' +
+      'no quote, audit entry or order is made. Always a 200: `accepted: true` with the price, or `accepted: false` ' +
+      'with every reason, as a saved quote would refuse. `breakdown` is the staff view of every number, and only ' +
+      'with `pricing.read`; without it, `null`. For an assembly, `breakdown.parts` lists its parts without quote ids. ' +
+      '`customer_id`, `customer_group` and `partner_id` work as when saving.',
+    body: quoteRequestSchema,
+    response: quotePreviewResultSchema,
+    errors: [400, 404],
+  })
+  @RequirePermission('quote.create')
+  @Post('preview')
+  @HttpCode(200)
+  async preview(
+    @CurrentUser() auth: TenantAuth,
+    @Body(new ZodValidationPipe(quoteRequestSchema)) body: QuoteRequest,
+  ): Promise<QuotePreviewResult> {
+    const { partner_id: partnerId, ...request } = body;
+    const context = body.customer_id ? { customerId: body.customer_id, audience: 'staff' as const } : undefined;
+    let partner: PartnerChoice | undefined;
+    if (partnerId && body.customer_id) {
+      await this.quotes.refuseAssemblyPick(auth.tenantId, body.product_id);
+      partner = await this.quotes.partnerPick(auth.tenantId, body.customer_id, partnerId);
+    }
+    return this.quotes.preview(auth, request, context, partner, auth.permissions.has('pricing.read'));
   }
 
   @ApiDoc({
