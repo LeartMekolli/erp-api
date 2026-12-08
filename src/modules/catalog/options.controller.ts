@@ -11,6 +11,8 @@ import {
   optionValueInUseResponseSchema,
   optionValueNameTakenResponseSchema,
   retiredResponseSchema,
+  ruleTakenResponseSchema,
+  ruleTargetsRetiredResponseSchema,
 } from './conflict-response';
 import { optionGroupResponseSchema, optionRuleResponseSchema, optionValueResponseSchema } from './option-response';
 import type { OptionGroupResponse, OptionRuleResponse, OptionValueResponse } from './option-response';
@@ -54,10 +56,18 @@ export class OptionsController {
     description:
       'A name another group has, in any case and retired or not, is a 409 `name_taken` with that `option_group`. ' +
       '`active: false` retires the group, `true` brings it back; retiring is a 409 `in_use` with `used_by` while an ' +
-      'active product offers it. Recorded in the audit log.',
+      "active product offers it, or with `rules` while one of its values is the last live target of a live value's " +
+      '`requires` rule outside the group. Restoring while a value it brings back has a `requires` rule with no live ' +
+      'target is a 409 `rule_targets_retired` with those `rules`. Recorded in the audit log.',
     body: updateGroupSchema,
     response: optionGroupResponseSchema,
-    errors: [400, 404, { status: 409, schema: optionGroupNameTakenResponseSchema }, { status: 409, schema: optionGroupInUseResponseSchema }],
+    errors: [
+      400,
+      404,
+      { status: 409, schema: optionGroupNameTakenResponseSchema },
+      { status: 409, schema: optionGroupInUseResponseSchema },
+      { status: 409, schema: ruleTargetsRetiredResponseSchema },
+    ],
   })
   @RequirePermission('catalog.write')
   @Patch('option-groups/:id')
@@ -110,8 +120,10 @@ export class OptionsController {
     description:
       'A name already in the group, in any case, is a 409 `name_taken` with that `option_value`. `active: false` ' +
       'retires the value, `true` brings it back. Retiring is a 409 `in_use` with `used_by` while an active product ' +
-      'offers it or defaults to it. Restoring onto a retired group, or selecting a retired material, is a 409 ' +
-      '`option_group_retired` or `material_retired` with the `path` of the field.',
+      "offers it or defaults to it, or with `rules` while it is the last live target of a live value's `requires` " +
+      'rule. Restoring onto a retired group, or selecting a retired material, is a 409 `option_group_retired` or ' +
+      '`material_retired` with the `path` of the field; restoring a value whose `requires` rule has no live target is ' +
+      'a 409 `rule_targets_retired` with those `rules`. Renaming, retiring and restoring are recorded in the audit log.',
     body: updateValueSchema,
     response: optionValueResponseSchema,
     errors: [
@@ -120,6 +132,7 @@ export class OptionsController {
       { status: 409, schema: optionValueNameTakenResponseSchema },
       { status: 409, schema: optionValueInUseResponseSchema },
       { status: 409, schema: retiredResponseSchema },
+      { status: 409, schema: ruleTargetsRetiredResponseSchema },
     ],
   })
   @RequirePermission('catalog.write')
@@ -136,22 +149,26 @@ export class OptionsController {
     summary: 'Create a rule between option values.',
     description:
       '`excludes`: choosing the value rules out every target. `requires`: choosing the value needs at least one of ' +
-      'the targets. Targets may come from any group.',
+      'the targets. Targets may come from any group. A retired value, or one in a retired group, is a 409 ' +
+      '`option_value_retired` with its `path`. The same kind, value and targets as an existing rule, in any order, is ' +
+      'a 409 `rule_exists`; requiring and excluding the same target on one value is a 409 `rule_conflict`. Both carry ' +
+      'the existing `rule`. Recorded in the audit log.',
     body: createRuleSchema,
     response: optionRuleResponseSchema,
-    errors: [400, 404],
+    errors: [400, 404, { status: 409, schema: retiredResponseSchema }, { status: 409, schema: ruleTakenResponseSchema }],
   })
   @RequirePermission('catalog.write')
   @Post('option-rules')
   createRule(
-    @CurrentTenant() tenantId: string,
+    @CurrentUser() auth: TenantAuth,
     @Body(new ZodValidationPipe(createRuleSchema)) body: z.infer<typeof createRuleSchema>,
   ): Promise<OptionRuleResponse> {
-    return this.options.createRule(tenantId, body);
+    return this.options.createRule(auth, body);
   }
 
   @ApiDoc({
-    summary: 'Every option rule.',
+    summary: 'Every option rule, naming its values.',
+    description: "A value or target whose own or group's `active` is false is retired, so it has `active: false`.",
     response: z.strictObject({ data: z.array(optionRuleResponseSchema) }),
   })
   @RequirePermission('catalog.read')
@@ -160,11 +177,11 @@ export class OptionsController {
     return { data: await this.options.listRules(tenantId) };
   }
 
-  @ApiDoc({ summary: 'Delete an option rule.', errors: [400, 404] })
+  @ApiDoc({ summary: 'Delete an option rule.', description: 'Recorded in the audit log.', errors: [400, 404] })
   @RequirePermission('catalog.write')
   @Delete('option-rules/:id')
   @HttpCode(204)
-  async deleteRule(@CurrentTenant() tenantId: string, @Param('id', new ZodValidationPipe(idSchema)) id: string): Promise<void> {
-    await this.options.deleteRule(tenantId, id);
+  async deleteRule(@CurrentUser() auth: TenantAuth, @Param('id', new ZodValidationPipe(idSchema)) id: string): Promise<void> {
+    await this.options.deleteRule(auth, id);
   }
 }

@@ -1,14 +1,14 @@
 import { z } from 'zod';
 import { materialResponseSchema } from './material-response';
-import { optionGroupResponseSchema, optionValueResponseSchema } from './option-response';
+import { optionGroupResponseSchema, optionRuleResponseSchema, optionValueResponseSchema } from './option-response';
 import { categoryResponseSchema, productResponseSchema } from './product-response';
 import { unitResponseSchema } from './units';
 import { catalogRefSchema, materialUsageSchema, optionGroupUsageSchema, optionValueUsageSchema, unitUsageSchema } from './usage-response';
 
 /**
  * The Catalog's 409s that carry members beside `code`, for `@ApiDoc` `errors`. Their bodies are built in
- * `names.ts` (`name_taken`), `retire.ts` (`in_use`, `<kind>_retired`), `products.service.ts` (`measure_missing`)
- * and `units.ts` (`unit_in_use`). `key_taken` and `unit_seeded` carry only their code: the plain problem.
+ * `names.ts` (`name_taken`), `retire.ts` (`in_use`, `<kind>_retired`), `option-rules.ts` (`rule_exists`, `rule_conflict`,
+ * `rule_targets_retired`, a rule's `option_value_retired`), `products.service.ts` (`measure_missing`) and `units.ts` (`unit_in_use`). `key_taken` and `unit_seeded` carry only their code: the plain problem.
  */
 const problem = { type: z.string(), title: z.string(), status: z.literal(409), detail: z.string() };
 
@@ -26,8 +26,10 @@ const inUse = <S extends z.ZodType>(usedBy: S) => z.strictObject({ ...problem, c
 
 export const categoryInUseResponseSchema = inUse(z.strictObject({ products: z.number().int() }));
 export const productInUseResponseSchema = inUse(z.strictObject({ assemblies: z.array(catalogRefSchema) }));
-export const optionGroupInUseResponseSchema = inUse(optionGroupUsageSchema);
-export const optionValueInUseResponseSchema = inUse(optionValueUsageSchema);
+// A group or value also can't go while it holds the last live target of a `requires` rule: `rules` are those
+// rules (empty when only `used_by` blocks).
+export const optionGroupInUseResponseSchema = inUse(optionGroupUsageSchema).extend({ rules: z.array(optionRuleResponseSchema) });
+export const optionValueInUseResponseSchema = inUse(optionValueUsageSchema).extend({ rules: z.array(optionRuleResponseSchema) });
 export const materialInUseResponseSchema = inUse(materialUsageSchema);
 export const unitInUseRetireResponseSchema = inUse(unitUsageSchema);
 
@@ -36,6 +38,20 @@ export const retiredResponseSchema = z.strictObject({
   ...problem,
   code: z.enum(['category_retired', 'material_retired', 'option_group_retired', 'option_value_retired', 'product_retired', 'unit_retired']),
   path: z.string(),
+});
+
+/** A rule like one that exists (`rule_exists`), or contradicting one on the same value (`rule_conflict`): `rule` is that one. */
+export const ruleTakenResponseSchema = z.strictObject({
+  ...problem,
+  code: z.enum(['rule_exists', 'rule_conflict']),
+  rule: optionRuleResponseSchema,
+});
+
+/** Restoring would bring back a value whose `requires` rules have no live target: `rules` are those rules. */
+export const ruleTargetsRetiredResponseSchema = z.strictObject({
+  ...problem,
+  code: z.literal('rule_targets_retired'),
+  rules: z.array(optionRuleResponseSchema),
 });
 
 /** A newly required measure that active ready-made products' pinned design files lack: `products` are those. */

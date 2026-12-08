@@ -2,6 +2,7 @@ import { ConflictException } from '@nestjs/common';
 import { z } from 'zod';
 import type { Prisma } from '../../generated/prisma/client';
 import type { CatalogKind } from './names';
+import { rulesLosingLastTarget } from './option-rules';
 import { materialUsage, optionGroupUsage, optionValueUsage, unitUsage } from './usage';
 import type { CatalogRef } from './usage-response';
 
@@ -26,12 +27,13 @@ const LABELS: Record<CatalogKind, string> = {
 
 const onlyActive = (refs: CatalogRef[]): CatalogRef[] => refs.filter((ref) => ref.active);
 
-/** A 409 `in_use` with `used_by` holding only active users (counts stay counts). */
-function inUse(kind: CatalogKind, usedBy: object): ConflictException {
+/** A 409 `in_use` with `used_by` holding only active users (counts stay counts), and any other members given. */
+function inUse(kind: CatalogKind, usedBy: object, extra: object = {}): ConflictException {
   return new ConflictException({
     code: 'in_use',
     message: `This ${LABELS[kind]} is still used by active items, so it can't be retired`,
     used_by: usedBy,
+    ...extra,
   });
 }
 
@@ -58,7 +60,13 @@ export async function assertCanRetire(tx: Prisma.TransactionClient, kind: Catalo
     case 'option_group': {
       const used = (await optionGroupUsage(tx, [id])).get(id);
       const products = onlyActive(used?.products ?? []);
-      if (products.length > 0) throw inUse(kind, { products });
+      // Retiring the group takes all its active values at once; a rule inside the group doesn't block.
+      const values = await tx.optionValue.findMany({ where: { groupId: id, active: true }, select: { id: true } });
+      const rules = await rulesLosingLastTarget(
+        tx,
+        values.map((value) => value.id),
+      );
+      if (products.length > 0 || rules.length > 0) throw inUse(kind, { products }, { rules });
       return;
     }
     case 'option_value': {
@@ -70,13 +78,19 @@ export async function assertCanRetire(tx: Prisma.TransactionClient, kind: Catalo
       });
       const products = new Map(onlyActive(used?.products ?? []).map((ref) => [ref.id, ref]));
       for (const row of defaults) products.set(row.product.id, row.product);
-      if (products.size > 0) {
-        throw inUse(kind, {
-          products: [...products.values()],
-          rules: used?.rules ?? 0,
-          partners: onlyActive(used?.partners ?? []),
-          workflows: onlyActive(used?.workflows ?? []),
-        });
+      // A live value whose `requires` rule has this as its last live target could never be picked again.
+      const rules = await rulesLosingLastTarget(tx, [id]);
+      if (products.size > 0 || rules.length > 0) {
+        throw inUse(
+          kind,
+          {
+            products: [...products.values()],
+            rules: used?.rules ?? 0,
+            partners: onlyActive(used?.partners ?? []),
+            workflows: onlyActive(used?.workflows ?? []),
+          },
+          { rules },
+        );
       }
       return;
     }
