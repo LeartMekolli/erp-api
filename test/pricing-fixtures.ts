@@ -1,6 +1,7 @@
 import type request from 'supertest';
 import type { PrismaService } from '../src/database/prisma.service';
 import { measuredDesign } from './catalog-fixtures';
+import { registerMetal } from './feed-metal';
 import { castWorkflow } from './workflow-fixtures';
 
 /** A staff client of the workspace being set up, with catalog and pricing write access. */
@@ -25,6 +26,8 @@ export async function pricedCastPart(
   tenant: { id: string; staffUserId: string; runMetal: string },
 ) {
   const id = (response: request.Response) => (response.body as { id: string }).id;
+  // Known to the feed but never priced in a workspace currency; removed after the file (setup-feed-metals.ts).
+  await registerMetal(tenant.runMetal);
   const material = async (body: object) => id(await staff.post('/catalog/materials', body).expect(201));
   const silver = await material({
     key: 'silver_925',

@@ -9,6 +9,7 @@ import { AccessTokenService } from '../src/modules/identity/access-token.service
 import { quoteResponseSchema, quoteResultResponseSchema, quoteSummaryResponseSchema } from '../src/modules/pricing/quote-response';
 import { measuredDesign } from './catalog-fixtures';
 import { expectDocumented } from './documented';
+import { registerMetal } from './feed-metal';
 import { createTestTenant, createTestUser, deleteTestTenants } from './factories';
 import { castWorkflow } from './workflow-fixtures';
 
@@ -39,6 +40,7 @@ describe('pricing: the done-when walkthrough', () => {
   let tokens: AccessTokenService;
   const createdTenants: string[] = [];
   const runMetal = `testmetal_${randomBytes(4).toString('hex')}`;
+  let cleanupMetal: () => Promise<void>;
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
@@ -47,9 +49,11 @@ describe('pricing: the done-when walkthrough', () => {
     await app.init();
     prisma = moduleRef.get(PrismaService);
     tokens = moduleRef.get(AccessTokenService);
+    cleanupMetal = await registerMetal(runMetal);
   });
 
   afterAll(async () => {
+    await cleanupMetal();
     await deleteTestTenants(prisma, createdTenants);
     await app.close();
   });

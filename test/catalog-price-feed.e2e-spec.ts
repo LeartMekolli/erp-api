@@ -11,10 +11,12 @@ import { METAL_PRICE_PROVIDER } from '../src/modules/catalog/price-feed/metal-pr
 import type { MetalPriceProvider } from '../src/modules/catalog/price-feed/metal-price-provider';
 import { PriceSnapshotHandler } from '../src/modules/catalog/price-feed/price-snapshot.handler';
 import { AccessTokenService } from '../src/modules/identity/access-token.service';
+import { registerMetal } from './feed-metal';
 import { createTestTenant, createTestUser, deleteTestTenants } from './factories';
 
 /** Snapshots are platform-wide and outlive test runs, so this run prices a metal of its own. */
 const RUN_METAL = `testmetal_${randomBytes(4).toString('hex')}`;
+let cleanupMetal: () => Promise<void>;
 
 /**
  * Only this run's metal, at 0.80 per gram, unless a test makes it fail. Never the real metal names: their
@@ -87,9 +89,11 @@ describe('catalog: metal price feed', () => {
     prisma = moduleRef.get(PrismaService);
     tokens = moduleRef.get(AccessTokenService);
     handler = moduleRef.get(PriceSnapshotHandler);
+    cleanupMetal = await registerMetal(RUN_METAL);
   });
 
   afterAll(async () => {
+    await cleanupMetal();
     process.env.QUEUE_PREFIX = previousPrefix;
     await deleteTestTenants(prisma, createdTenants);
     await app.close();
@@ -105,7 +109,8 @@ describe('catalog: metal price feed', () => {
     // Fake silver is 0.80 per gram: 0.80 × 1.08 + 0.20.
     expect((await material(eur)).current_price).toMatchObject({ source: 'feed', unit_price: '1.064' });
     const snapshotCurrencies = await prisma.metalPriceSnapshot.findMany({
-      where: { metal: RUN_METAL },
+      // Not 'XTS': that is the registered row that makes the metal known, not a fetched snapshot.
+      where: { metal: RUN_METAL, currency: { not: 'XTS' } },
       distinct: ['currency'],
       select: { currency: true },
     });
