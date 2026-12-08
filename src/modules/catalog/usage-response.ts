@@ -44,6 +44,8 @@ export type OptionValueUsage = z.infer<typeof optionValueUsageSchema>;
 export const categoryUsageSchema = z.strictObject({
   /** How many products are in the category, retired ones included. */
   products: z.number().int(),
+  /** Products in the category with a workflow of their own: changing the category's workflow doesn't reach them. */
+  own_workflow_products: z.array(catalogRefSchema),
 });
 export type CategoryUsage = z.infer<typeof categoryUsageSchema>;
 

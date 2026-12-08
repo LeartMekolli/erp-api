@@ -57,6 +57,10 @@ export const productResponseSchema = z.strictObject({
   published: z.boolean(),
   /** The customer a private product belongs to; null for the shared catalog. */
   customer_id: z.uuid().nullable(),
+  /** That customer, named; null for the shared catalog. Readable with the catalog alone, without `customer.read`. */
+  customer: z.strictObject({ id: z.uuid(), name: z.string() }).nullable(),
+  /** Whether the product has a workflow of its own, in place of its category's. */
+  own_workflow: z.boolean(),
   /** An assembly's parts, in order, each with how many go into one assembly; empty for every other kind. */
   parts: z.array(
     z.strictObject({

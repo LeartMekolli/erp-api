@@ -16,7 +16,7 @@ import type {
 export const emptyMaterialUsage = (): MaterialUsage => ({ products: [], option_values: [], step_types: [], partners: [] });
 export const emptyOptionGroupUsage = (): OptionGroupUsage => ({ products: [] });
 export const emptyOptionValueUsage = (): OptionValueUsage => ({ products: [], rules: 0, partners: [], workflows: [] });
-export const emptyCategoryUsage = (): CategoryUsage => ({ products: 0 });
+export const emptyCategoryUsage = (): CategoryUsage => ({ products: 0, own_workflow_products: [] });
 export const emptyUnitUsage = (): UnitUsage => ({ materials: [], step_types: [], min_size_surcharges: 0 });
 
 /** A partner is active unless it is suspended: the schema's statuses are setting_up, approved and suspended. */
@@ -177,15 +177,25 @@ export async function optionValueUsage(tx: Prisma.TransactionClient, ids: string
   return usage;
 }
 
-/** How many products each category has, retired ones included. */
+/**
+ * How many products each category has, retired ones included, and which of them have a workflow of their
+ * own (so changing the category's workflow can say whom it doesn't reach).
+ */
 export async function categoryUsage(tx: Prisma.TransactionClient, ids: string[]): Promise<Map<string, CategoryUsage>> {
   const usage = new Map<string, CategoryUsage>(ids.map((id) => [id, emptyCategoryUsage()]));
   if (ids.length === 0) {
     return usage;
   }
   const counts = await tx.product.groupBy({ by: ['categoryId'], where: { categoryId: { in: ids } }, _count: { _all: true } });
-  for (const row of counts) {
-    usage.set(row.categoryId, { products: row._count._all });
+  const own = await tx.product.findMany({
+    where: { categoryId: { in: ids }, workflowId: { not: null } },
+    select: { id: true, name: true, active: true, categoryId: true },
+  });
+  const ownLists = new Map<string, CatalogRef[]>();
+  for (const product of own) addRef(ownLists, product.categoryId, refOf(product));
+  const countOf = new Map(counts.map((row) => [row.categoryId, row._count._all]));
+  for (const id of ids) {
+    usage.set(id, { products: countOf.get(id) ?? 0, own_workflow_products: sorted(ownLists, id) });
   }
   return usage;
 }
