@@ -3,7 +3,7 @@ import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
-import { seedCatalog, seedPlaceholderDesign } from '../src/cli/seed-catalog';
+import { seedCatalog, seedPlaceholderDesign, seedPrivateProduct } from '../src/cli/seed-catalog';
 import { PrismaService } from '../src/database/prisma.service';
 import { AccessTokenService } from '../src/modules/identity/access-token.service';
 import { measuredDesign } from './catalog-fixtures';
@@ -80,6 +80,32 @@ describe('catalog demo seed', () => {
     expect(rows.overridden).toHaveLength(1);
     expect(rows.overridden[0]).toMatchObject({ overridePrice: expect.anything(), overrideReason: expect.any(String) });
     expect(rows.overridden[0].overrideAt).toBeInstanceOf(Date);
+  });
+
+  it("seeds a customer's private product on its own workflow, once", async () => {
+    const tenant = await createTestTenant(prisma);
+    createdTenants.push(tenant.id);
+    const owner = await createTestUser(prisma, tenant.id, { roles: ['owner'] });
+    await seedCatalog(prisma, tenant.id);
+    // What seedCustomers and seedWorkflows leave: the customer, and the category's workflow.
+    const { customer, workflow } = await prisma.inTenant(tenant.id, async (tx) => {
+      const customer = await tx.customer.create({ data: { name: 'Luna Jewels' } });
+      const workflow = await tx.workflow.create({ data: { key: 'cast_metal', name: 'Cast metal parts' } });
+      await tx.category.updateMany({ where: { key: 'cast_metal' }, data: { workflowId: workflow.id } });
+      return { customer, workflow };
+    });
+
+    expect(await seedPrivateProduct(prisma, tenant.id)).toBe(true);
+    expect(await seedPrivateProduct(prisma, tenant.id)).toBe(false);
+
+    const token = (await tokens.issueForUser(tenant.id, owner.id)).accessToken;
+    const listed = await request(app.getHttpServer())
+      .get('/catalog/products?scope=private').set('Authorization', `Bearer ${token}`).expect(200);
+    const rows = (listed.body as { data: { name: string; customer: unknown; own_workflow: boolean; options: unknown[] }[] }).data;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ name: 'Luna crest pendant', customer: { id: customer.id, name: 'Luna Jewels' }, own_workflow: true });
+    expect(rows[0].options).toHaveLength(2);
+    expect(await prisma.inTenant(tenant.id, (tx) => tx.product.count({ where: { workflowId: workflow.id } }))).toBe(1);
   });
 
   it('makes the pendant set of a pendant and a bail, ready-made, with the design given', async () => {

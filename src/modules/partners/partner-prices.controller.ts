@@ -5,6 +5,7 @@ import { ApiDoc } from '../../docs/api-doc';
 import type { ApiDocOptions } from '../../docs/api-doc';
 import { CurrentPartner, CurrentTenant, CurrentUser } from '../identity/auth-context';
 import type { PartnerAuth, TenantAuth } from '../identity/auth-context';
+import { retiredResponseSchema } from '../catalog/conflict-response';
 import { PartnerAccess, RequirePermission } from '../identity/route-markers';
 import { stepPriceRefusedResponseSchema, stepPriceResponseSchema } from '../pricing/pricing-response';
 import type { StepPriceResponse } from '../pricing/pricing-response';
@@ -30,7 +31,7 @@ const PUT: ApiDocOptions = {
     '409 `material_retired` at `material_id`.',
   body: stepPriceSchema,
   response: stepPriceResponseSchema,
-  errors: [{ status: 400, schema: stepPriceRefusedResponseSchema }, 404, 409],
+  errors: [{ status: 400, schema: stepPriceRefusedResponseSchema }, 404, { status: 409, schema: retiredResponseSchema }],
 };
 const COPY: ApiDocOptions = {
   summary: "Copy the workspace's prices for the partner's priced capabilities that it hasn't priced yet.",

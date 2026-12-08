@@ -6,6 +6,7 @@ import { ApiDoc } from '../../docs/api-doc';
 import { CurrentTenant, CurrentUser } from '../identity/auth-context';
 import type { TenantAuth } from '../identity/auth-context';
 import { RequirePermission } from '../identity/route-markers';
+import { unitInUseResponseSchema, unitInUseRetireResponseSchema, unitNameTakenResponseSchema } from './conflict-response';
 import { includeRetiredQuerySchema, wantsRetired } from './retire';
 import { UnitsService, createUnitSchema, unitResponseSchema, updateUnitSchema } from './units';
 import type { UnitResponse } from './units';
@@ -47,7 +48,7 @@ export class UnitsController {
       'any case, is a 409 `name_taken` with that `unit`.',
     body: createUnitSchema,
     response: unitResponseSchema,
-    errors: [400, 409],
+    errors: [400, { status: 409, schema: unitNameTakenResponseSchema }],
   })
   @RequirePermission('catalog.write')
   @Post()
@@ -69,7 +70,13 @@ export class UnitsController {
       'surcharge names it (retired users included) is a 409 `unit_in_use` with its `used_by`. Recorded in the audit log.',
     body: updateUnitSchema,
     response: unitResponseSchema,
-    errors: [400, 404, 409],
+    errors: [
+      400,
+      404,
+      { status: 409, schema: unitNameTakenResponseSchema },
+      { status: 409, schema: unitInUseResponseSchema },
+      { status: 409, schema: unitInUseRetireResponseSchema },
+    ],
   })
   @RequirePermission('catalog.write')
   @Patch(':key')

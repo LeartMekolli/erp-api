@@ -5,6 +5,15 @@ import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { PrismaService } from '../src/database/prisma.service';
 import { AccessTokenService } from '../src/modules/identity/access-token.service';
+import {
+  categoryNameTakenResponseSchema,
+  materialNameTakenResponseSchema,
+  optionGroupNameTakenResponseSchema,
+  optionValueNameTakenResponseSchema,
+  productNameTakenResponseSchema,
+  unitNameTakenResponseSchema,
+} from '../src/modules/catalog/conflict-response';
+import { expectDocumented } from './documented';
 import { createTestTenant, createTestUser, deleteTestTenants } from './factories';
 
 interface Item {
@@ -97,6 +106,7 @@ describe('catalog: names and keys', () => {
     const category = await t.category('Rings');
     const refused = await t.post('/catalog/categories', { name: 'rings' }).expect(409);
     expect(refused.body).toMatchObject({ code: 'name_taken', category: { id: category.id, name: 'Rings', active: true } });
+    expectDocumented(categoryNameTakenResponseSchema, refused.body);
 
     const group = await t.group('Finish');
     const value = await t.value(group.id, 'Polished');
@@ -105,6 +115,7 @@ describe('catalog: names and keys', () => {
       code: 'name_taken',
       option_group: { id: group.id, values: [expect.objectContaining({ id: value.id })] },
     });
+    expectDocumented(optionGroupNameTakenResponseSchema, groupRefused.body);
 
     const material = await t.material('Silver');
     const materialRefused = await t.post('/catalog/materials', {
@@ -115,14 +126,17 @@ describe('catalog: names and keys', () => {
     });
     expect(materialRefused.status).toBe(409);
     expect(materialRefused.body).toMatchObject({ code: 'name_taken', material: { id: material.id, current_price: { unit_price: '1' } } });
+    expectDocumented(materialNameTakenResponseSchema, materialRefused.body);
 
     // A built-in unit's name counts too, and the answer is that unit.
     const builtIn = await t.post('/catalog/units', { name: 'gram', dimension: 'mass', factor: '3' }).expect(409);
     expect(builtIn.body).toMatchObject({ code: 'name_taken', unit: { key: 'g', name: 'Gram', seeded: true, active: true } });
+    expectDocumented(unitNameTakenResponseSchema, builtIn.body);
 
     const own = await t.unit('Pennyweight');
     const ownRefused = await t.post('/catalog/units', { name: 'pennyweight', dimension: 'mass', factor: '3' }).expect(409);
     expect(ownRefused.body).toMatchObject({ code: 'name_taken', unit: { key: own.key, seeded: false } });
+    expectDocumented(unitNameTakenResponseSchema, ownRefused.body);
   });
 
   it('counts a retired item as taking its name', async () => {
@@ -145,6 +159,7 @@ describe('catalog: names and keys', () => {
 
     const refused = await t.post('/catalog/products', { category_id: category.id, name: 'RING', kind: 'custom' }).expect(409);
     expect(refused.body).toMatchObject({ code: 'name_taken', product: { id: shared.id, customer_id: null } });
+    expectDocumented(productNameTakenResponseSchema, refused.body);
     await t.post('/catalog/products', { category_id: category.id, name: 'ring', kind: 'custom', customer_id: a }).expect(409);
 
     // Moving into a scope that has the name is refused; the shared one is just as taken.
@@ -167,6 +182,7 @@ describe('catalog: names and keys', () => {
     await t.value(surface.id, 'Polished');
     const refused = await t.post(`/catalog/option-groups/${finish.id}/values`, { name: 'polished' }).expect(409);
     expect(refused.body).toMatchObject({ code: 'name_taken', option_value: { id: first.id, group_id: finish.id } });
+    expectDocumented(optionValueNameTakenResponseSchema, refused.body);
 
     // The same rule on a rename.
     const matte = await t.value(finish.id, 'Matte');

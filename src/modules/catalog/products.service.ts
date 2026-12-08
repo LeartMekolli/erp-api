@@ -146,6 +146,7 @@ const productInclude = {
   fileVersion: { select: { id: true, fileId: true } },
   category: { select: { id: true, name: true } },
   material: { select: { id: true, name: true } },
+  customer: { select: { id: true, name: true } },
   optionGroups: { orderBy: { position: 'asc' } },
   optionValues: { include: { value: { select: { groupId: true } } } },
   parts: { orderBy: { position: 'asc' }, include: { part: { select: { id: true, name: true } } } },
@@ -201,6 +202,8 @@ function toProduct(row: ProductRow): ProductResponse {
     })),
     published: row.published,
     customer_id: row.customerId,
+    customer: row.customer ? { id: row.customer.id, name: row.customer.name } : null,
+    own_workflow: row.workflowId !== null,
     parts: row.parts.map((part) => ({
       product: { id: part.part.id, name: part.part.name },
       quantity: part.quantity,

@@ -387,3 +387,48 @@ export async function seedCatalog(
 
   return created;
 }
+
+/** A demo customer's own product: named after it in the Catalog, and kept on its workflow of its own. */
+const PRIVATE_PRODUCT = { key: 'luna_crest_pendant', name: 'Luna crest pendant', customer: 'Luna Jewels', like: 'custom_cast_part' };
+
+/**
+ * Seeds one private product for a demo customer, with the options of the product it is modelled on, and
+ * gives it that category's workflow as its own, so changing the category's workflow leaves it where it is.
+ * Runs after the customers and workflows are seeded. Answers whether it created the product.
+ */
+export async function seedPrivateProduct(prisma: PrismaService, tenantId: string): Promise<boolean> {
+  return prisma.inTenant(tenantId, async (tx) => {
+    if (await tx.product.findFirst({ where: { key: PRIVATE_PRODUCT.key } })) return false;
+    const customer = await tx.customer.findFirst({ where: { name: PRIVATE_PRODUCT.customer } });
+    const model = await tx.product.findFirst({
+      where: { key: PRIVATE_PRODUCT.like },
+      include: { category: { select: { workflowId: true } }, optionGroups: true, optionValues: true },
+    });
+    if (!customer || !model) return false;
+
+    const row = await tx.product.create({
+      data: {
+        categoryId: model.categoryId,
+        key: PRIVATE_PRODUCT.key,
+        name: PRIVATE_PRODUCT.name,
+        kind: model.kind,
+        sizing: model.sizing as Prisma.InputJsonValue,
+        materialId: model.materialId,
+        customerId: customer.id,
+        published: true,
+        workflowId: model.category.workflowId,
+      },
+    });
+    await tx.productOptionGroup.createMany({
+      data: model.optionGroups.map((group) => ({
+        productId: row.id,
+        groupId: group.groupId,
+        required: group.required,
+        defaultValueId: group.defaultValueId,
+        position: group.position,
+      })),
+    });
+    await tx.productOptionValue.createMany({ data: model.optionValues.map((offer) => ({ productId: row.id, valueId: offer.valueId })) });
+    return true;
+  });
+}

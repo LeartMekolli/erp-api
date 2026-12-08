@@ -8,7 +8,7 @@ import { PrismaService } from '../src/database/prisma.service';
 import { pageSchema } from '../src/common/pagination/page';
 import { materialResponseSchema } from '../src/modules/catalog/material-response';
 import { optionGroupResponseSchema } from '../src/modules/catalog/option-response';
-import { categoryResponseSchema } from '../src/modules/catalog/product-response';
+import { categoryResponseSchema, productResponseSchema } from '../src/modules/catalog/product-response';
 import { unitResponseSchema } from '../src/modules/catalog/units';
 import { AccessTokenService } from '../src/modules/identity/access-token.service';
 import { expectDocumented } from './documented';
@@ -35,7 +35,7 @@ interface GroupBody {
 interface CategoryBody {
   id: string;
   workflow: { id: string; name: string } | null;
-  used_by: { products: number };
+  used_by: { products: number; own_workflow_products: Ref[] };
 }
 interface UnitBody {
   key: string;
@@ -193,6 +193,29 @@ describe('catalog: used by', () => {
     const listed = await get('/catalog/categories').expect(200);
     expectDocumented(z.strictObject({ data: z.array(categoryResponseSchema) }), listed.body);
     expect((listed.body as { data: CategoryBody[] }).data[0].workflow).toEqual({ id: workflow.id, name: 'Standard' });
+  });
+
+  it("names a category's products with their own workflow, and a private product's customer", async () => {
+    const { tenantId, get, create } = await freshTenant();
+    const category = await create('/catalog/categories', { name: 'Rings' });
+    const customer = await create('/customers', { name: 'Luna Jewels' });
+    const band = await create('/catalog/products', { category_id: category.id, name: 'Band', kind: 'custom' });
+    const signet = await create('/catalog/products', { category_id: category.id, name: 'Signet', kind: 'custom', customer_id: customer.id });
+    await prisma.inTenant(tenantId, async (tx) => {
+      const own = await tx.workflow.create({ data: { key: 'own', name: 'Own' } });
+      await tx.product.update({ where: { id: signet.id }, data: { workflowId: own.id, active: false } });
+    });
+
+    // A retired product with its own workflow is still listed, marked as not active.
+    const listed = await get('/catalog/categories').expect(200);
+    expectDocumented(z.strictObject({ data: z.array(categoryResponseSchema) }), listed.body);
+    const used = (listed.body as { data: CategoryBody[] }).data[0].used_by;
+    expect(used).toEqual({ products: 2, own_workflow_products: [{ id: signet.id, name: 'Signet', active: false }] });
+
+    const own = await get(`/catalog/products/${signet.id}`).expect(200);
+    expectDocumented(productResponseSchema, own.body);
+    expect(own.body).toMatchObject({ own_workflow: true, customer_id: customer.id, customer: { id: customer.id, name: 'Luna Jewels' } });
+    expect((await get(`/catalog/products/${band.id}`).expect(200)).body).toMatchObject({ own_workflow: false, customer: null });
   });
 
   it('answers a unit with its materials and step types, and null for a built-in', async () => {

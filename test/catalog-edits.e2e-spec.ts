@@ -9,6 +9,7 @@ import { optionGroupResponseSchema } from '../src/modules/catalog/option-respons
 import { unitResponseSchema } from '../src/modules/catalog/units';
 import { AccessTokenService } from '../src/modules/identity/access-token.service';
 import { measuredDesign } from './catalog-fixtures';
+import { measureMissingResponseSchema, unitInUseResponseSchema } from '../src/modules/catalog/conflict-response';
 import { expectDocumented } from './documented';
 import { createTestTenant, createTestUser, deleteTestTenants } from './factories';
 
@@ -110,6 +111,7 @@ describe('catalog: edits for categories, option groups and units', () => {
     const refused = await patch(`/catalog/categories/${category.id}`, { required_measures: ['bounding_box_x'] }).expect(409);
     expect((refused.body as Refusal).code).toBe('measure_missing');
     expect((refused.body as Refusal).products).toEqual([{ id: product.id, name: 'Signet' }]);
+    expectDocumented(measureMissingResponseSchema, refused.body);
 
     // A measure the file has is fine, and removing one always works.
     await patch(`/catalog/categories/${category.id}`, { required_measures: ['volume'] }).expect(200);
@@ -136,6 +138,7 @@ describe('catalog: edits for categories, option groups and units', () => {
     const refused = await patch('/catalog/units/dwt', { factor: '1.7' }).expect(409);
     expect((refused.body as Refusal).code).toBe('unit_in_use');
     expect((refused.body as Refusal).used_by?.materials[0].id).toBe(material.id);
+    expectDocumented(unitInUseResponseSchema, refused.body);
     // Writing the same factor changes nothing, and a rename is still fine while the unit is used.
     await patch('/catalog/units/dwt', { factor: '1.60' }).expect(200);
     await patch('/catalog/units/dwt', { name: 'Pennyweight' }).expect(200);
