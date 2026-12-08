@@ -33,7 +33,7 @@ import { StorageModule } from '../storage/storage.module';
 import { createPlatformAdmin } from './platform-admins';
 import { CliModule, runCli } from './run-cli';
 import { seedAi } from './seed-ai';
-import { seedCatalog, seedPlaceholderDesign } from './seed-catalog';
+import { seedCatalog, seedPlaceholderDesign, seedPrivateProduct } from './seed-catalog';
 import { seedClaims } from './seed-claims';
 import { seedCustomers } from './seed-customers';
 import { seedDemoOrders } from './seed-demo-orders';
@@ -172,6 +172,9 @@ void runCli(async (app) => {
       (customers.password ? ` with password ${customers.password} (anna@luna.example.test, ben@luna.example.test, mira@mira.example.test)` : '') +
       '\n',
   );
+  if (await seedPrivateProduct(prisma, demo.id)) {
+    process.stdout.write('catalog for demo: created a private product for Luna Jewels, on its own workflow\n');
+  }
 
   const partners = await seedPartners(prisma, demo.id);
   process.stdout.write(
