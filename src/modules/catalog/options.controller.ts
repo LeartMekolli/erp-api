@@ -5,6 +5,13 @@ import { ApiDoc } from '../../docs/api-doc';
 import { CurrentTenant, CurrentUser } from '../identity/auth-context';
 import type { TenantAuth } from '../identity/auth-context';
 import { RequirePermission } from '../identity/route-markers';
+import {
+  optionGroupInUseResponseSchema,
+  optionGroupNameTakenResponseSchema,
+  optionValueInUseResponseSchema,
+  optionValueNameTakenResponseSchema,
+  retiredResponseSchema,
+} from './conflict-response';
 import { optionGroupResponseSchema, optionRuleResponseSchema, optionValueResponseSchema } from './option-response';
 import type { OptionGroupResponse, OptionRuleResponse, OptionValueResponse } from './option-response';
 import { includeRetiredQuerySchema, wantsRetired } from './retire';
@@ -31,7 +38,7 @@ export class OptionsController {
       'a name another group has, in any case and retired or not, is a 409 `name_taken` with that `option_group`.',
     body: createGroupSchema,
     response: optionGroupResponseSchema,
-    errors: [400, 409],
+    errors: [400, { status: 409, schema: optionGroupNameTakenResponseSchema }],
   })
   @RequirePermission('catalog.write')
   @Post('option-groups')
@@ -50,7 +57,7 @@ export class OptionsController {
       'active product offers it. Recorded in the audit log.',
     body: updateGroupSchema,
     response: optionGroupResponseSchema,
-    errors: [400, 404, 409],
+    errors: [400, 404, { status: 409, schema: optionGroupNameTakenResponseSchema }, { status: 409, schema: optionGroupInUseResponseSchema }],
   })
   @RequirePermission('catalog.write')
   @Patch('option-groups/:id')
@@ -86,7 +93,7 @@ export class OptionsController {
       'that `option_value`. A retired `material_id` is a 409 `material_retired`.',
     body: createValueSchema,
     response: optionValueResponseSchema,
-    errors: [400, 404, 409],
+    errors: [400, 404, { status: 409, schema: optionValueNameTakenResponseSchema }, { status: 409, schema: retiredResponseSchema }],
   })
   @RequirePermission('catalog.write')
   @Post('option-groups/:id/values')
@@ -107,7 +114,13 @@ export class OptionsController {
       '`option_group_retired` or `material_retired` with the `path` of the field.',
     body: updateValueSchema,
     response: optionValueResponseSchema,
-    errors: [400, 404, 409],
+    errors: [
+      400,
+      404,
+      { status: 409, schema: optionValueNameTakenResponseSchema },
+      { status: 409, schema: optionValueInUseResponseSchema },
+      { status: 409, schema: retiredResponseSchema },
+    ],
   })
   @RequirePermission('catalog.write')
   @Patch('option-values/:id')

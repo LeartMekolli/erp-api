@@ -4,6 +4,7 @@ import { ZodValidationPipe } from '../../common/validation/zod-validation.pipe';
 import { ApiDoc } from '../../docs/api-doc';
 import { CurrentTenant, CurrentUser } from '../identity/auth-context';
 import type { TenantAuth } from '../identity/auth-context';
+import { retiredResponseSchema } from '../catalog/conflict-response';
 import { RequirePermission } from '../identity/route-markers';
 import { stepPriceRefusedResponseSchema, stepPriceResponseSchema } from './pricing-response';
 import type { StepPriceResponse } from './pricing-response';
@@ -31,7 +32,7 @@ export class StepPricesController {
       '`material_id` is a 409 `material_retired` at `material_id`.',
     body: stepPriceSchema,
     response: stepPriceResponseSchema,
-    errors: [{ status: 400, schema: stepPriceRefusedResponseSchema }, 404, 409],
+    errors: [{ status: 400, schema: stepPriceRefusedResponseSchema }, 404, { status: 409, schema: retiredResponseSchema }],
   })
   @RequirePermission('pricing.write')
   @Put('step-types/:id/prices')

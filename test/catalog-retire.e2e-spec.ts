@@ -5,6 +5,16 @@ import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { PrismaService } from '../src/database/prisma.service';
 import { AccessTokenService } from '../src/modules/identity/access-token.service';
+import {
+  categoryInUseResponseSchema,
+  materialInUseResponseSchema,
+  optionGroupInUseResponseSchema,
+  optionValueInUseResponseSchema,
+  productInUseResponseSchema,
+  retiredResponseSchema,
+  unitInUseRetireResponseSchema,
+} from '../src/modules/catalog/conflict-response';
+import { expectDocumented } from './documented';
 import { createTestTenant, createTestUser, deleteTestTenants } from './factories';
 
 interface Item {
@@ -147,8 +157,10 @@ describe('catalog: retire and restore', () => {
     const refused = await patch(`/catalog/materials/${material.id}`, { active: false }).expect(409);
     expect((refused.body as Refusal).code).toBe('in_use');
     expect((refused.body as Refusal).used_by?.products?.[0].id).toBe(product.id);
+    expectDocumented(materialInUseResponseSchema, refused.body);
     const categoryRefused = await patch(`/catalog/categories/${category.id}`, { active: false }).expect(409);
     expect((categoryRefused.body as Refusal).code).toBe('in_use');
+    expectDocumented(categoryInUseResponseSchema, categoryRefused.body);
 
     // Review focus: what only retired items use can be retired, and used_by still lists the retired user.
     await patch(`/catalog/products/${product.id}`, { active: false }).expect(200);
@@ -163,13 +175,18 @@ describe('catalog: retire and restore', () => {
     await put(`/catalog/products/${other.id}/options`, {
       groups: [{ group_id: group.id, required: false, default_value_id: value.id, value_ids: [value.id] }],
     }).expect(200);
-    expect(((await patch(`/catalog/option-groups/${group.id}`, { active: false }).expect(409)).body as Refusal).code).toBe('in_use');
+    const groupRefused = await patch(`/catalog/option-groups/${group.id}`, { active: false }).expect(409);
+    expect((groupRefused.body as Refusal).code).toBe('in_use');
+    expectDocumented(optionGroupInUseResponseSchema, groupRefused.body);
     const valueRefused = await patch(`/catalog/option-values/${value.id}`, { active: false }).expect(409);
     expect((valueRefused.body as Refusal).used_by?.products?.[0].id).toBe(other.id);
+    expectDocumented(optionValueInUseResponseSchema, valueRefused.body);
 
     const assembly = await create('/catalog/products', { category_id: category.id, name: 'Set', kind: 'assembly' });
     await put(`/catalog/products/${assembly.id}/parts`, { parts: [{ product_id: other.id, quantity: 1 }] }).expect(200);
-    expect(((await patch(`/catalog/products/${other.id}`, { active: false }).expect(409)).body as Refusal).code).toBe('in_use');
+    const partRefused = await patch(`/catalog/products/${other.id}`, { active: false }).expect(409);
+    expect((partRefused.body as Refusal).code).toBe('in_use');
+    expectDocumented(productInUseResponseSchema, partRefused.body);
   });
 
   it('refuses to retire a unit that materials, step prices or surcharges use', async () => {
@@ -178,6 +195,7 @@ describe('catalog: retire and restore', () => {
     const material = await create('/catalog/materials', { name: 'Gold', priced_unit: 'grain', price_source: 'manual', manual_price: '1' });
     const byMaterial = await patch('/catalog/units/grain', { active: false }).expect(409);
     expect(byMaterial.body).toMatchObject({ code: 'in_use', used_by: { materials: [{ id: material.id }], min_size_surcharges: 0 } });
+    expectDocumented(unitInUseRetireResponseSchema, byMaterial.body);
 
     await patch(`/catalog/materials/${material.id}`, { active: false }).expect(200);
     await create('/catalog/units', { name: 'Pennyweight', key: 'dwt', dimension: 'mass', factor: '1.55517384' });
@@ -259,6 +277,7 @@ describe('catalog: retire and restore', () => {
 
     const body = async (response: request.Response): Promise<Refusal> => {
       expect(response.status).toBe(409);
+      expectDocumented(retiredResponseSchema, response.body);
       return response.body as Refusal;
     };
     expect(await body(await post('/catalog/products', { category_id: oldCategory.id, name: 'X', kind: 'custom' }))).toMatchObject({
@@ -313,6 +332,7 @@ describe('catalog: retire and restore', () => {
       blocks: [{ kind: 'fixed', amount: '1' }],
     }).expect(409);
     expect(forMaterial.body).toMatchObject({ code: 'material_retired', path: 'material_id' });
+    expectDocumented(retiredResponseSchema, forMaterial.body);
 
     const blocks = await put(`/pricing/step-types/${step.id}/prices`, {
       failure_percent: '0',

@@ -7,6 +7,14 @@ import { ApiDoc } from '../../docs/api-doc';
 import { CurrentTenant, CurrentUser } from '../identity/auth-context';
 import type { TenantAuth } from '../identity/auth-context';
 import { RequirePermission } from '../identity/route-markers';
+import {
+  categoryInUseResponseSchema,
+  categoryNameTakenResponseSchema,
+  measureMissingResponseSchema,
+  productInUseResponseSchema,
+  productNameTakenResponseSchema,
+  retiredResponseSchema,
+} from './conflict-response';
 import { categoryResponseSchema, productResponseSchema } from './product-response';
 import { includeRetiredQuerySchema, wantsRetired } from './retire';
 import type { CategoryResponse, ProductResponse } from './product-response';
@@ -34,7 +42,7 @@ export class ProductsController {
     description: '`required_measures` are measure types such as `volume` or `bounding_box_x`. `key` left out is made from the name (`rings`, then `rings_2`). A `key` already in use is a 409 `key_taken`; a name another category has, in any case and retired or not, is a 409 `name_taken` with that `category`.',
     body: createCategorySchema,
     response: categoryResponseSchema,
-    errors: [400, 409],
+    errors: [400, { status: 409, schema: categoryNameTakenResponseSchema }],
   })
   @RequirePermission('catalog.write')
   @Post('categories')
@@ -70,7 +78,13 @@ export class ProductsController {
       'in any case and retired or not, is a 409 `name_taken` with that `category`. Recorded in the audit log.',
     body: updateCategorySchema,
     response: categoryResponseSchema,
-    errors: [400, 404, 409],
+    errors: [
+      400,
+      404,
+      { status: 409, schema: categoryNameTakenResponseSchema },
+      { status: 409, schema: categoryInUseResponseSchema },
+      { status: 409, schema: measureMissingResponseSchema },
+    ],
   })
   @RequirePermission('catalog.write')
   @Patch('categories/:id')
@@ -95,7 +109,7 @@ export class ProductsController {
       '`category_retired` or `material_retired` with the `path` of the field.',
     body: createProductSchema,
     response: productResponseSchema,
-    errors: [400, 404, 409],
+    errors: [400, 404, { status: 409, schema: productNameTakenResponseSchema }, { status: 409, schema: retiredResponseSchema }],
   })
   @RequirePermission('catalog.write')
   @Post('products')
@@ -150,7 +164,13 @@ export class ProductsController {
       '`option_value_retired` or `product_retired` with the `path` of the field.',
     body: updateProductSchema,
     response: productResponseSchema,
-    errors: [400, 404, 409],
+    errors: [
+      400,
+      404,
+      { status: 409, schema: productNameTakenResponseSchema },
+      { status: 409, schema: productInUseResponseSchema },
+      { status: 409, schema: retiredResponseSchema },
+    ],
   })
   @RequirePermission('catalog.write')
   @Patch('products/:id')
@@ -170,7 +190,7 @@ export class ProductsController {
       'with the `path` of the field.',
     body: productOptionsInputSchema,
     response: productResponseSchema,
-    errors: [400, 404, 409],
+    errors: [400, 404, { status: 409, schema: retiredResponseSchema }],
   })
   @RequirePermission('catalog.write')
   @Put('products/:id/options')
@@ -191,7 +211,7 @@ export class ProductsController {
       '`product_retired` with the `path` of the field.',
     body: assemblyPartsSchema,
     response: productResponseSchema,
-    errors: [400, 404, 409],
+    errors: [400, 404, { status: 409, schema: retiredResponseSchema }],
   })
   @RequirePermission('catalog.write')
   @Put('products/:id/parts')

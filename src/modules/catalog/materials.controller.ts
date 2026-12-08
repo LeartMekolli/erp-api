@@ -7,6 +7,7 @@ import { ApiDoc } from '../../docs/api-doc';
 import { CurrentTenant, CurrentUser } from '../identity/auth-context';
 import type { TenantAuth } from '../identity/auth-context';
 import { RequirePermission } from '../identity/route-markers';
+import { materialInUseResponseSchema, materialNameTakenResponseSchema, retiredResponseSchema } from './conflict-response';
 import { materialResponseSchema } from './material-response';
 import type { MaterialResponse } from './material-response';
 import { searchAndSortQuerySchema } from './list-query';
@@ -32,7 +33,7 @@ export class MaterialsController {
       'snapshot for is a 400 `feed_metal_unknown`.',
     body: createMaterialSchema,
     response: materialResponseSchema,
-    errors: [400, 409],
+    errors: [400, { status: 409, schema: materialNameTakenResponseSchema }, { status: 409, schema: retiredResponseSchema }],
   })
   @RequirePermission('catalog.write')
   @Post()
@@ -83,7 +84,13 @@ export class MaterialsController {
       'to a metal the price feed has no snapshot for is a 400 `feed_metal_unknown`. Retiring or restoring is audited.',
     body: updateMaterialSchema,
     response: materialResponseSchema,
-    errors: [400, 404, 409],
+    errors: [
+      400,
+      404,
+      { status: 409, schema: materialNameTakenResponseSchema },
+      { status: 409, schema: materialInUseResponseSchema },
+      { status: 409, schema: retiredResponseSchema },
+    ],
   })
   @RequirePermission('catalog.write')
   @Patch(':id')
