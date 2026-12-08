@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { MEASURE_TYPES } from '../files/measurers';
 import { scaleSchema, sizingSchema } from './scaling';
+import { categoryUsageSchema } from './usage-response';
 
 // What clients receive for categories and products; checked against real
 // responses in the e2e tests.
@@ -11,6 +12,12 @@ export const categoryResponseSchema = z.strictObject({
   name: z.string(),
   /** Measures a ready-made product's design file must have. */
   required_measures: z.array(z.enum(MEASURE_TYPES)),
+  /** False once the category is retired. */
+  active: z.boolean(),
+  /** The workflow its products' work follows, if the category has one. */
+  workflow: z.strictObject({ id: z.uuid(), name: z.string() }).nullable(),
+  /** How many products are in the category, retired ones included. */
+  used_by: categoryUsageSchema,
 });
 export type CategoryResponse = z.infer<typeof categoryResponseSchema>;
 
@@ -29,13 +36,18 @@ export const partSizeSchema = z.union([z.strictObject({ scale: scaleSchema }), z
 export const productResponseSchema = z.strictObject({
   id: z.uuid(),
   category_id: z.uuid(),
+  /** The category, named. */
+  category: z.strictObject({ id: z.uuid(), name: z.string() }),
   key: z.string(),
   name: z.string(),
   /** An assembly is made of ready-made parts, and has no design file or sizing of its own. */
   kind: z.enum(PRODUCT_KINDS),
-  status: z.string(),
+  /** False once the product is retired. */
+  active: z.boolean(),
   /** A material the product fixes; otherwise the chosen options select one. */
   material_id: z.uuid().nullable(),
+  /** That material, named; null when the product fixes none. */
+  material: z.strictObject({ id: z.uuid(), name: z.string() }).nullable(),
   sizing: sizingSchema,
   /** The pinned, measured design file of a ready-made product. */
   design_file: z.strictObject({ file_id: z.uuid(), version_id: z.uuid() }).nullable(),

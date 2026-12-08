@@ -85,12 +85,10 @@ export class CheckService {
   ): Promise<Evaluation> {
     const product = await this.products.loadForCheck(tx, productId);
     const file = await this.designFile(tx, product, body.file_version_id);
-    const groups = await this.options.groupsWithValues(tx);
+    const values = await this.options.values(tx);
     const result = checkConfiguration({
       product,
-      values: groups.flatMap((group) =>
-        group.values.map((value) => ({ id: value.id, key: value.key, groupId: value.group_id, materialId: value.material_id })),
-      ),
+      values,
       rules: await this.options.rules(tx),
       options: body.options,
       size: body.size && ('scale' in body.size ? { scale: new Prisma.Decimal(body.size.scale) } : body.size),

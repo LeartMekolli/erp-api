@@ -1,16 +1,31 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { z } from 'zod';
 import { PrismaService } from '../../database/prisma.service';
 import { Prisma } from '../../generated/prisma/client';
 import type { OptionValue } from '../../generated/prisma/client';
+import { AuditService } from '../audit/audit.service';
+import type { TenantAuth } from '../identity/auth-context';
+import { assertNameFree, catalogKeyFor, keyTaken } from './names';
 import type { OptionGroupResponse, OptionRuleResponse, OptionValueResponse } from './option-response';
+import { assertCanRetire, assertNotRetired } from './retire';
+import type { PickedItem } from './retire';
+import { emptyOptionGroupUsage, emptyOptionValueUsage, optionGroupUsage, optionValueUsage } from './usage';
+import type { OptionValueUsage } from './usage-response';
 
 const keySchema = z.string().regex(/^[a-z][a-z0-9_]{0,63}$/, 'lowercase letters, digits and _, starting with a letter');
 const nameSchema = z.string().trim().min(1).max(200);
 
-export const createGroupSchema = z.object({ key: keySchema, name: nameSchema });
-export const createValueSchema = z.object({ key: keySchema, name: nameSchema, material_id: z.uuid().optional() });
-export const updateValueSchema = z.object({ name: nameSchema.optional(), material_id: z.uuid().nullable().optional() });
+/** A `key` left out is made from the name, numbered when taken (`polished`, `polished_2`). */
+export const createGroupSchema = z.object({ key: keySchema.optional(), name: nameSchema });
+/** `active: false` retires the group, `true` brings it back. */
+export const updateGroupSchema = z.object({ name: nameSchema.optional(), active: z.boolean().optional() }).strict();
+export const createValueSchema = z.object({ key: keySchema.optional(), name: nameSchema, material_id: z.uuid().optional() });
+/** `active: false` retires the value, `true` brings it back. */
+export const updateValueSchema = z.object({
+  name: nameSchema.optional(),
+  material_id: z.uuid().nullable().optional(),
+  active: z.boolean().optional(),
+});
 export const createRuleSchema = z
   .object({
     kind: z.enum(['excludes', 'requires']),
@@ -34,13 +49,27 @@ export interface Rule {
   targetValueIds: string[];
 }
 
-function toValue(row: OptionValue): OptionValueResponse {
-  return { id: row.id, group_id: row.groupId, key: row.key, name: row.name, material_id: row.materialId };
+function toValue(row: OptionValue, usage: OptionValueUsage): OptionValueResponse {
+  return {
+    id: row.id,
+    group_id: row.groupId,
+    key: row.key,
+    name: row.name,
+    material_id: row.materialId,
+    active: row.active,
+    used_by: usage,
+  };
 }
 
-function conflict(error: unknown, message: string): never {
-  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-    throw new ConflictException(message);
+/** One value as clients see it, with its usage read on its own (lists read it once for all their rows). */
+async function valueResponse(tx: Prisma.TransactionClient, row: OptionValue): Promise<OptionValueResponse> {
+  return toValue(row, (await optionValueUsage(tx, [row.id])).get(row.id) ?? emptyOptionValueUsage());
+}
+
+/** A unique violation is the key (names are checked before), so it is a 409 `key_taken`. */
+function conflict(error: unknown, kind: 'option_group' | 'option_value', key: string | undefined): never {
+  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002' && key !== undefined) {
+    throw keyTaken(kind, key);
   }
   throw error;
 }
@@ -48,28 +77,90 @@ function conflict(error: unknown, message: string): never {
 /** Option groups, values and the rules between values (Catalog spec C4, B9). */
 @Injectable()
 export class OptionsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditService,
+  ) {}
 
   async createGroup(tenantId: string, input: z.infer<typeof createGroupSchema>): Promise<OptionGroupResponse> {
     try {
-      const row = await this.prisma.inTenant(tenantId, (tx) => tx.optionGroup.create({ data: input }));
-      return { id: row.id, key: row.key, name: row.name, values: [] };
+      const row = await this.prisma.inTenant(tenantId, async (tx) => {
+        await assertNameFree(tx, tenantId, 'option_group', input.name, {}, async (id) => (await this.groupsWithValues(tx, [id]))[0]);
+        const key = input.key ?? (await catalogKeyFor(tx, tenantId, 'option_group', input.name, {}));
+        return tx.optionGroup.create({ data: { key, name: input.name } });
+      });
+      return { id: row.id, key: row.key, name: row.name, active: row.active, used_by: emptyOptionGroupUsage(), values: [] };
     } catch (error) {
-      conflict(error, `An option group with key ${input.key} already exists`);
+      conflict(error, 'option_group', input.key);
     }
   }
 
-  async listGroups(tenantId: string): Promise<OptionGroupResponse[]> {
-    return this.prisma.inTenant(tenantId, (tx) => this.groupsWithValues(tx));
+  /** Renames an option group; its key stays. */
+  async updateGroup(auth: TenantAuth, id: string, patch: z.infer<typeof updateGroupSchema>): Promise<OptionGroupResponse> {
+    return this.prisma.inTenant(auth.tenantId, async (tx) => {
+      const current = await tx.optionGroup.findUnique({ where: { id } });
+      if (!current) {
+        throw new NotFoundException('Option group not found');
+      }
+      if (patch.name !== undefined) {
+        await assertNameFree(tx, auth.tenantId, 'option_group', patch.name, {}, async (otherId) => (await this.groupsWithValues(tx, [otherId]))[0], id);
+      }
+      // Retiring is refused while an active product offers the group; a group has nothing to check on restore.
+      if (patch.active === false && current.active) {
+        await assertCanRetire(tx, 'option_group', id);
+      }
+      const name = patch.name ?? current.name;
+      const active = patch.active ?? current.active;
+      if (name !== current.name || active !== current.active) {
+        await tx.optionGroup.update({ where: { id }, data: { name, active } });
+        await this.audit.record(tx, {
+          actor: { type: 'user', id: auth.userId },
+          action: 'option_group.changed',
+          subject: { type: 'option_group', id },
+          before: { name: current.name, active: current.active },
+          after: { name, active },
+        });
+      }
+      return (await this.groupsWithValues(tx, [id]))[0];
+    });
   }
 
-  async groupsWithValues(tx: Prisma.TransactionClient, groupIds?: string[]): Promise<OptionGroupResponse[]> {
+  /** Retired groups, and retired values inside the others, are left out unless `includeRetired`. */
+  async listGroups(tenantId: string, includeRetired: boolean): Promise<OptionGroupResponse[]> {
+    return this.prisma.inTenant(tenantId, (tx) => this.groupsWithValues(tx, undefined, includeRetired));
+  }
+
+  /** The groups with their values. By ids (a group's own response) retired values are included, as `GET …/:id` shows retired items. */
+  async groupsWithValues(tx: Prisma.TransactionClient, groupIds?: string[], includeRetired = true): Promise<OptionGroupResponse[]> {
     const groups = await tx.optionGroup.findMany({
-      where: groupIds ? { id: { in: groupIds } } : {},
-      include: { values: { orderBy: { id: 'asc' } } },
+      where: { ...(groupIds ? { id: { in: groupIds } } : {}), ...(includeRetired ? {} : { active: true }) },
+      include: { values: { where: includeRetired ? {} : { active: true }, orderBy: { id: 'asc' } } },
       orderBy: { id: 'asc' },
     });
-    return groups.map((group) => ({ id: group.id, key: group.key, name: group.name, values: group.values.map(toValue) }));
+    const groupUsage = await optionGroupUsage(
+      tx,
+      groups.map((group) => group.id),
+    );
+    const valueUsage = await optionValueUsage(
+      tx,
+      groups.flatMap((group) => group.values.map((value) => value.id)),
+    );
+    return groups.map((group) => ({
+      id: group.id,
+      key: group.key,
+      name: group.name,
+      active: group.active,
+      used_by: groupUsage.get(group.id) ?? emptyOptionGroupUsage(),
+      values: group.values.map((value) => toValue(value, valueUsage.get(value.id) ?? emptyOptionValueUsage())),
+    }));
+  }
+
+  /** Every value's id, key, group and material, without the usage `groupsWithValues` reads: for the configuration check. */
+  async values(tx: Prisma.TransactionClient): Promise<{ id: string; key: string; groupId: string; materialId: string | null }[]> {
+    return tx.optionValue.findMany({
+      select: { id: true, key: true, groupId: true, materialId: true },
+      orderBy: { id: 'asc' },
+    });
   }
 
   async createValue(tenantId: string, groupId: string, input: z.infer<typeof createValueSchema>): Promise<OptionValueResponse> {
@@ -79,24 +170,60 @@ export class OptionsService {
           throw new NotFoundException('Option group not found');
         }
         await this.checkMaterial(tx, input.material_id);
-        return toValue(
+        if (input.material_id) {
+          await assertNotRetired(tx, [{ kind: 'material', id: input.material_id, path: 'material_id' }]);
+        }
+        await this.assertValueNameFree(tx, tenantId, groupId, input.name);
+        const key = input.key ?? (await catalogKeyFor(tx, tenantId, 'option_value', input.name, { groupId }));
+        return valueResponse(
+          tx,
           await tx.optionValue.create({
-            data: { groupId, key: input.key, name: input.name, materialId: input.material_id ?? null },
+            data: { groupId, key, name: input.name, materialId: input.material_id ?? null },
           }),
         );
       });
     } catch (error) {
-      conflict(error, `The group already has a value with key ${input.key}`);
+      conflict(error, 'option_value', input.key);
     }
   }
 
-  async updateValue(tenantId: string, id: string, patch: z.infer<typeof updateValueSchema>): Promise<OptionValueResponse> {
+  async updateValue(auth: TenantAuth, id: string, patch: z.infer<typeof updateValueSchema>): Promise<OptionValueResponse> {
+    const tenantId = auth.tenantId;
     return this.prisma.inTenant(tenantId, async (tx) => {
-      if (!(await tx.optionValue.findUnique({ where: { id } }))) {
+      const current = await tx.optionValue.findUnique({ where: { id } });
+      if (!current) {
         throw new NotFoundException('Option value not found');
       }
+      if (patch.name !== undefined) {
+        await this.assertValueNameFree(tx, tenantId, current.groupId, patch.name, id);
+      }
       await this.checkMaterial(tx, patch.material_id ?? undefined);
-      return toValue(await tx.optionValue.update({ where: { id }, data: { name: patch.name, materialId: patch.material_id } }));
+      const restoring = patch.active === true && !current.active;
+      const materialId = patch.material_id !== undefined ? patch.material_id : current.materialId;
+      const picks: PickedItem[] = [];
+      // A value can't come back onto a retired group or material, and can't newly select a retired material.
+      if (restoring) picks.push({ kind: 'option_group', id: current.groupId, path: 'group_id' });
+      if (materialId && (restoring || materialId !== current.materialId)) {
+        picks.push({ kind: 'material', id: materialId, path: 'material_id' });
+      }
+      await assertNotRetired(tx, picks);
+      if (patch.active === false && current.active) {
+        await assertCanRetire(tx, 'option_value', id);
+      }
+      const row = await tx.optionValue.update({
+        where: { id },
+        data: { name: patch.name, materialId: patch.material_id, active: patch.active },
+      });
+      if (row.active !== current.active) {
+        await this.audit.record(tx, {
+          actor: { type: 'user', id: auth.userId },
+          action: 'option_value.changed',
+          subject: { type: 'option_value', id },
+          before: { name: current.name, active: current.active },
+          after: { name: row.name, active: row.active },
+        });
+      }
+      return valueResponse(tx, row);
     });
   }
 
@@ -140,6 +267,24 @@ export class OptionsService {
       valueId: row.valueId,
       targetValueIds: row.targets.map((target) => target.valueId),
     }));
+  }
+
+  private async assertValueNameFree(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    groupId: string,
+    name: string,
+    exceptId?: string,
+  ): Promise<void> {
+    await assertNameFree(
+      tx,
+      tenantId,
+      'option_value',
+      name,
+      { groupId },
+      async (id) => valueResponse(tx, await tx.optionValue.findUniqueOrThrow({ where: { id } })),
+      exceptId,
+    );
   }
 
   private async checkMaterial(tx: Prisma.TransactionClient, materialId: string | undefined): Promise<void> {

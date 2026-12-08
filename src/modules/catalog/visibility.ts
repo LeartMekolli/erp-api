@@ -5,5 +5,5 @@ import type { Prisma } from '../../generated/prisma/client';
  * published shared products, and its own published private products.
  */
 export function visibleTo(customerId: string): Prisma.ProductWhereInput {
-  return { status: 'active', published: true, OR: [{ customerId: null }, { customerId }] };
+  return { active: true, published: true, OR: [{ customerId: null }, { customerId }] };
 }

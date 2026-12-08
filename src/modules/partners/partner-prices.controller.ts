@@ -26,10 +26,11 @@ const PUT: ApiDocOptions = {
   description:
     "The same blocks and checks as the workspace's step prices, with the same coded 400s: `step_not_priced` for a " +
     'step type nobody prices, such as final QC, and `step_price_invalid` with a coded entry in `errors` per problem. ' +
-    'An unknown step type, or an unknown `material_id` for the price itself, is a 404.',
+    'An unknown step type, or an unknown `material_id` for the price itself, is a 404; a retired `material_id` is a ' +
+    '409 `material_retired` at `material_id`.',
   body: stepPriceSchema,
   response: stepPriceResponseSchema,
-  errors: [{ status: 400, schema: stepPriceRefusedResponseSchema }, 404],
+  errors: [{ status: 400, schema: stepPriceRefusedResponseSchema }, 404, 409],
 };
 const COPY: ApiDocOptions = {
   summary: "Copy the workspace's prices for the partner's priced capabilities that it hasn't priced yet.",

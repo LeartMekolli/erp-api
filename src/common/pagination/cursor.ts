@@ -12,7 +12,7 @@ const cursorPayloadSchema = z.object({
   id: z.uuid(),
   rank: z.number().int().min(0).optional(),
   sort: z.string().max(20).optional(),
-  key: z.string().max(40).optional(),
+  key: z.string().max(210).optional(),
 });
 
 export type CursorPayload = z.infer<typeof cursorPayloadSchema>;

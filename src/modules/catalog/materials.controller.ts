@@ -9,9 +9,12 @@ import type { TenantAuth } from '../identity/auth-context';
 import { RequirePermission } from '../identity/route-markers';
 import { materialResponseSchema } from './material-response';
 import type { MaterialResponse } from './material-response';
+import { searchAndSortQuerySchema } from './list-query';
+import { includeRetiredQuerySchema } from './retire';
 import { MaterialsService, createMaterialSchema, priceOverrideSchema, updateMaterialSchema } from './materials.service';
 
 const idSchema = z.uuid();
+const materialListQuerySchema = paginationQuerySchema.extend({ ...searchAndSortQuerySchema.shape, ...includeRetiredQuerySchema.shape });
 
 /** Materials and their prices (Catalog spec C5, B6, B7, B12). */
 @Controller('catalog/materials')
@@ -23,10 +26,13 @@ export class MaterialsController {
     description:
       'A feed material names its `feed_metal` (such as silver), is priced by mass, and needs a `fallback_price` for ' +
       'when no feed price exists yet. A manual material needs `manual_price`. Prices are in `currency`, which ' +
-      "defaults to the workspace's. A key already in use is a 409.",
+      "defaults to the workspace's. `key` left out is made from the name (`silver`, then `silver_2`). A `key` already " +
+      'in use is a 409 `key_taken`; a name another material has, in any case and retired or not, is a 409 `name_taken` ' +
+      'with that `material`. A retired `priced_unit` is a 409 `unit_retired`. A `feed_metal` the price feed has no ' +
+      'snapshot for is a 400 `feed_metal_unknown`.',
     body: createMaterialSchema,
     response: materialResponseSchema,
-    errors: [400],
+    errors: [400, 409],
   })
   @RequirePermission('catalog.write')
   @Post()
@@ -38,8 +44,11 @@ export class MaterialsController {
   }
 
   @ApiDoc({
-    summary: 'List materials with their current price, newest first.',
-    query: paginationQuerySchema,
+    summary: 'List materials with their current price, newest first or by name.',
+    description:
+      'Retired materials are left out unless `include_retired=true`. `q` keeps the materials whose name contains it, in any case. ' +
+      '`sort` is `-created` (newest first, the default) or `name`. A `cursor` is only good for the sort it came from; another is a 400.',
+    query: materialListQuerySchema,
     response: pageSchema(materialResponseSchema),
     errors: [400],
   })
@@ -47,7 +56,7 @@ export class MaterialsController {
   @Get()
   list(
     @CurrentTenant() tenantId: string,
-    @Query(new ZodValidationPipe(paginationQuerySchema)) query: z.infer<typeof paginationQuerySchema>,
+    @Query(new ZodValidationPipe(materialListQuerySchema)) query: z.infer<typeof materialListQuerySchema>,
   ): Promise<Page<MaterialResponse>> {
     return this.materials.list(tenantId, query);
   }
@@ -65,19 +74,25 @@ export class MaterialsController {
 
   @ApiDoc({
     summary: 'Change a material. Any field but the key.',
-    description: 'The result must still be complete: a feed material keeps its metal and fallback, a manual one its price.',
+    description:
+      'The result must still be complete: a feed material keeps its metal and fallback, a manual one its price. ' +
+      'A name another material has, in any case, is a 409 `name_taken` with that `material`; a material may change ' +
+      'its own name to another case. `active: false` retires the material, `true` brings it back. Retiring is a 409 ' +
+      '`in_use` with `used_by` while an active product fixes it or an active option value selects it. Restoring, ' +
+      'or changing `priced_unit` to a retired unit, is a 409 `unit_retired` at `priced_unit`. Changing `feed_metal` ' +
+      'to a metal the price feed has no snapshot for is a 400 `feed_metal_unknown`. Retiring or restoring is audited.',
     body: updateMaterialSchema,
     response: materialResponseSchema,
-    errors: [400, 404],
+    errors: [400, 404, 409],
   })
   @RequirePermission('catalog.write')
   @Patch(':id')
   update(
-    @CurrentTenant() tenantId: string,
+    @CurrentUser() auth: TenantAuth,
     @Param('id', new ZodValidationPipe(idSchema)) id: string,
     @Body(new ZodValidationPipe(updateMaterialSchema)) body: z.infer<typeof updateMaterialSchema>,
   ): Promise<MaterialResponse> {
-    return this.materials.update(tenantId, id, body);
+    return this.materials.update(auth, id, body);
   }
 
   @ApiDoc({

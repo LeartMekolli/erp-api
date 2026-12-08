@@ -42,7 +42,7 @@ export async function createTestTenant(
 export async function createTestUser(
   prisma: PrismaService,
   tenantId: string,
-  options: { roles?: (keyof typeof SYSTEM_ROLES)[]; email?: string; password?: string; status?: string } = {},
+  options: { roles?: (keyof typeof SYSTEM_ROLES)[]; email?: string; password?: string; status?: string; name?: string } = {},
 ): Promise<{ id: string; email: string; password: string }> {
   const password = options.password ?? TEST_PASSWORD;
   const email = options.email ?? `user-${newId()}@example.test`;
@@ -50,7 +50,7 @@ export async function createTestUser(
 
   const user = await prisma.inTenant(tenantId, async (tx) => {
     const created = await tx.user.create({
-      data: { email, passwordHash, name: 'Test User', locale: 'en', status: options.status ?? 'active' },
+      data: { email, passwordHash, name: options.name ?? 'Test User', locale: 'en', status: options.status ?? 'active' },
     });
     const roles = await tx.role.findMany({ where: { name: { in: options.roles ?? ['member'] } } });
     await tx.userRole.createMany({ data: roles.map((role) => ({ userId: created.id, roleId: role.id })) });
