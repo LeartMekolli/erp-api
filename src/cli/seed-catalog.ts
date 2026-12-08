@@ -20,6 +20,8 @@ interface MaterialSeed {
   density?: string;
   manual?: string;
   feed?: { metal: string; percent: string; fallback: string };
+  /** Retired: kept for what used it, no longer pickable. */
+  retired?: boolean;
 }
 
 const MATERIALS: MaterialSeed[] = [
@@ -34,7 +36,21 @@ const MATERIALS: MaterialSeed[] = [
 /** Bought in, never chosen by a customer: priced by hand, per piece, in an assembly's own step. */
 const BOUGHT_IN: MaterialSeed[] = [{ key: 'chain', name: 'Chain', pricedUnit: 'piece', manual: '3.00' }];
 
-const GROUPS = [
+/** Fixed by no active product and offered by no option: shows a retired material in the Catalog screens. */
+const RETIRED_MATERIALS: MaterialSeed[] = [
+  { key: 'brass_old_supplier', name: 'Brass (old supplier)', density: '8.5', manual: '0.014', retired: true },
+];
+
+/** A material that carries a named price override (set by a staff user), so the screens show one. */
+const OVERRIDDEN_MATERIAL = { key: 'pla', price: '0.025', reason: 'Bulk spool discount until the next supplier review' };
+
+interface GroupSeed {
+  key: string;
+  name: string;
+  values: { key: string; name: string; retired?: boolean }[];
+}
+
+const GROUPS: GroupSeed[] = [
   { key: 'material', name: 'Material', values: MATERIALS.map((material) => ({ key: material.key, name: material.name })) },
   {
     key: 'finish',
@@ -43,6 +59,8 @@ const GROUPS = [
       { key: 'raw', name: 'Raw' },
       { key: 'polished', name: 'Polished' },
       { key: 'gold_plated', name: 'Gold plated' },
+      // Offered by no product, retired.
+      { key: 'satin', name: 'Satin', retired: true },
     ],
   },
 ];
@@ -76,6 +94,8 @@ interface ProductSeed {
   design?: 'ring' | 'part';
   /** An assembly's parts, in order, each at a named size or as it is. */
   parts?: { key: string; quantity: number; size?: { named: string } }[];
+  /** Retired: no longer sold, kept for the orders made from it. */
+  retired?: boolean;
 }
 
 // Parts come before the assembly made of them.
@@ -143,6 +163,17 @@ const PRODUCTS: ProductSeed[] = [
       { key: 'bail_part', quantity: 1 },
     ],
   },
+  // Retired and shared: no longer sold, so not published.
+  {
+    key: 'signet_ring_discontinued',
+    name: 'Signet ring (discontinued)',
+    category: 'cast_metal',
+    kind: 'ready_made',
+    sizing: SIZES,
+    materials: ['silver_925'],
+    finishes: ['raw', 'polished'],
+    retired: true,
+  },
 ];
 
 /** The measures a placeholder design carries: a 10 mm cube. */
@@ -199,7 +230,7 @@ export interface CatalogSeedCounts {
 export async function seedCatalog(
   prisma: PrismaService,
   tenantId: string,
-  options: { ringVersionId?: string; partVersionId?: string } = {},
+  options: { ringVersionId?: string; partVersionId?: string; overrideByUserId?: string } = {},
 ): Promise<CatalogSeedCounts> {
   const created: CatalogSeedCounts = {
     categories: 0,
@@ -222,7 +253,7 @@ export async function seedCatalog(
     }
 
     const materialIds = new Map<string, string>();
-    for (const material of [...MATERIALS, ...BOUGHT_IN]) {
+    for (const material of [...MATERIALS, ...BOUGHT_IN, ...RETIRED_MATERIALS]) {
       const existing = await tx.material.findFirst({ where: { key: material.key } });
       const row =
         existing ??
@@ -233,6 +264,7 @@ export async function seedCatalog(
             pricedUnit: material.pricedUnit ?? 'g',
             densityGCm3: material.density ?? null,
             currency: defaultCurrency,
+            ...(material.retired ? { active: false } : {}),
             ...(material.feed
               ? {
                   priceSource: 'feed',
@@ -247,6 +279,19 @@ export async function seedCatalog(
       materialIds.set(material.key, row.id);
     }
 
+    // Reaches a workspace seeded before it too: set once, never replaced.
+    if (options.overrideByUserId) {
+      await tx.material.updateMany({
+        where: { key: OVERRIDDEN_MATERIAL.key, overridePrice: null },
+        data: {
+          overridePrice: OVERRIDDEN_MATERIAL.price,
+          overrideReason: OVERRIDDEN_MATERIAL.reason,
+          overrideAt: new Date(),
+          overrideByUserId: options.overrideByUserId,
+        },
+      });
+    }
+
     const valueIds = new Map<string, string>();
     const groupIds = new Map<string, string>();
     for (const group of GROUPS) {
@@ -259,7 +304,13 @@ export async function seedCatalog(
         const valueRow =
           found ??
           (await tx.optionValue.create({
-            data: { groupId: row.id, key: value.key, name: value.name, materialId: materialIds.get(value.key) ?? null },
+            data: {
+              groupId: row.id,
+              key: value.key,
+              name: value.name,
+              materialId: materialIds.get(value.key) ?? null,
+              ...(value.retired ? { active: false } : {}),
+            },
           }));
         if (!found) created.optionValues++;
         valueIds.set(value.key, valueRow.id);
@@ -294,7 +345,8 @@ export async function seedCatalog(
           fileVersionId: (product.design === 'ring' ? options.ringVersionId : product.design === 'part' ? options.partVersionId : undefined) ?? null,
           materialId: product.material ? (materialIds.get(product.material) ?? null) : null,
           // The demo customers (`seed-customers.ts`) see and quote them in the portal.
-          published: true,
+          published: !product.retired,
+          ...(product.retired ? { active: false } : {}),
         },
       });
       created.products++;

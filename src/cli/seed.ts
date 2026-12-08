@@ -140,7 +140,7 @@ void runCli(async (app) => {
     return tx.user.create({ data: { email: uploaderEmail, name: 'Demo catalog', passwordHash: '!', locale: defaultLocale, kind: 'staff' } });
   });
   const partVersionId = await seedPlaceholderDesign(prisma, demo.id, uploader.id);
-  const created = await seedCatalog(prisma, demo.id, { partVersionId });
+  const created = await seedCatalog(prisma, demo.id, { partVersionId, overrideByUserId: uploader.id });
   process.stdout.write(
     `catalog for demo: created ${created.categories} categories, ${created.materials} materials, ` +
       `${created.optionGroups} option groups, ${created.optionValues} option values, ${created.optionRules} rules, ` +
