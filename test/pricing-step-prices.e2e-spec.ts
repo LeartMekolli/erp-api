@@ -1,5 +1,6 @@
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { randomBytes } from 'node:crypto';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
@@ -8,6 +9,7 @@ import { PrismaService } from '../src/database/prisma.service';
 import { AccessTokenService } from '../src/modules/identity/access-token.service';
 import { stepPriceRefusedResponseSchema, stepPriceResponseSchema } from '../src/modules/pricing/pricing-response';
 import { expectDocumented } from './documented';
+import { registerMetal } from './feed-metal';
 import { createTestTenant, createTestUser, deleteTestTenants } from './factories';
 
 interface StepPrice {
@@ -27,6 +29,9 @@ describe('pricing: step prices from building blocks', () => {
   let prisma: PrismaService;
   let tokens: AccessTokenService;
   const createdTenants: string[] = [];
+  // A feed metal of this run's own, so other suites' snapshots never change its price.
+  const runMetal = `testmetal_${randomBytes(4).toString('hex')}`;
+  let cleanupMetal: () => Promise<void>;
 
   const http = () => request(app.getHttpServer());
 
@@ -66,7 +71,7 @@ describe('pricing: step prices from building blocks', () => {
         priced_unit: 'g',
         density_g_cm3: '10.36',
         price_source: 'feed',
-        feed_metal: 'silver',
+        feed_metal: runMetal,
         fallback_price: '0.85',
       }),
       resin: await material({ key: 'standard_resin', name: 'Standard resin', priced_unit: 'ml', price_source: 'manual', manual_price: '0.12' }),
@@ -87,9 +92,11 @@ describe('pricing: step prices from building blocks', () => {
     await app.init();
     prisma = moduleRef.get(PrismaService);
     tokens = moduleRef.get(AccessTokenService);
+    cleanupMetal = await registerMetal(runMetal);
   });
 
   afterAll(async () => {
+    await cleanupMetal();
     await deleteTestTenants(prisma, createdTenants);
     await app.close();
   });

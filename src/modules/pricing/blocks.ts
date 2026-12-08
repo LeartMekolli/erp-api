@@ -68,6 +68,24 @@ export const blockSchema = z.discriminatedUnion('kind', [
 export type Block = z.infer<typeof blockSchema>;
 export type MaterialSource = z.infer<typeof materialSourceSchema>;
 
+/**
+ * Every unit key the blocks name: a time block's `per`, a `per_measure` block, and the material lost per
+ * batch. The material block itself has none (it uses the material's priced unit).
+ */
+export function unitsInBlocks(blocks: Block[]): Set<string> {
+  const units = new Set<string>();
+  for (const block of blocks) {
+    if (block.kind === 'machine_time' || block.kind === 'labour') {
+      if (block.per) units.add(block.per.unit);
+    } else if (block.kind === 'per_measure') {
+      units.add(block.unit);
+    } else if (block.kind === 'batch') {
+      if (block.material) units.add(block.material.unit);
+    }
+  }
+  return units;
+}
+
 export const blocksSchema = z
   .array(blockSchema)
   .min(1)

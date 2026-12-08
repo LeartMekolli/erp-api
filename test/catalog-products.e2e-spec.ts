@@ -128,6 +128,16 @@ describe('catalog: categories and products', () => {
     expect(renamed.body).toMatchObject({ name: 'Cast part' });
   });
 
+  it('answers active and no status on a product', async () => {
+    const tenant = await freshTenant();
+    const { categoryId } = await setup(tenant);
+
+    const created = await tenant.owner.post('/catalog/products', customCastPart(categoryId)).expect(201);
+    const body = created.body as Record<string, unknown>;
+    expect(body.active).toBe(true);
+    expect(body).not.toHaveProperty('status');
+  });
+
   it('refuses bad categories, products and sizing', async () => {
     const tenant = await freshTenant();
     const { categoryId } = await setup(tenant);
@@ -265,11 +275,12 @@ describe('catalog: categories and products', () => {
     const customer = async (name: string) => ((await tenant.owner.post('/customers', { name }).expect(201)).body as { id: string }).id;
     const luna = await customer('Luna Jewels');
     const sol = await customer('Sol Rings');
-    const ring = async (key: string, customerId?: string) =>
-      ((await tenant.owner.post('/catalog/products', { ...ringModel(categoryId), key, customer_id: customerId }).expect(201)).body as Product).id;
-    const shared = await ring('shared_ring');
-    const solsRing = await ring('sol_ring', sol);
-    const lunasRing = await ring('luna_ring', luna);
+    // Names of their own, so moving one into another customer's scope never meets a `name_taken`.
+    const ring = async (key: string, name: string, customerId?: string) =>
+      ((await tenant.owner.post('/catalog/products', { ...ringModel(categoryId), key, name, customer_id: customerId }).expect(201)).body as Product).id;
+    const shared = await ring('shared_ring', 'Shared ring');
+    const solsRing = await ring('sol_ring', "Sol's ring", sol);
+    const lunasRing = await ring('luna_ring', "Luna's ring", luna);
     const lunasFile = await measuredDesign(prisma, tenant.id, tenant.ownerId, { customerId: luna });
     const unowned = await measuredDesign(prisma, tenant.id, tenant.ownerId);
     const pin = (productId: string, versionId: string) =>

@@ -25,11 +25,13 @@ export class StepPricesController {
       '`step_price_invalid` with one entry in `errors` per problem, its `path` at the field (`blocks.2.unit`, ' +
       '`blocks.0.source.material_id`) and its `code`: `unit_unknown`, `unit_wrong_dimension` (a unit that does not ' +
       'fit its measure), `measure_not_priced`, `unit_mismatch` (a named material priced in a unit the block cannot ' +
-      'charge), `density_missing` (weight and volume without a density) or `material_not_found`. Messages name no ' +
-      'keys. An unknown step type, or an unknown `material_id` for the price itself, is a 404.',
+      'charge), `density_missing` (weight and volume without a density), `material_not_found`, or `material_retired` ' +
+      'and `unit_retired` (a retired material or unit named on a block). Messages name no ' +
+      'keys. An unknown step type, or an unknown `material_id` for the price itself, is a 404; a retired ' +
+      '`material_id` is a 409 `material_retired` at `material_id`.',
     body: stepPriceSchema,
     response: stepPriceResponseSchema,
-    errors: [{ status: 400, schema: stepPriceRefusedResponseSchema }, 404],
+    errors: [{ status: 400, schema: stepPriceRefusedResponseSchema }, 404, 409],
   })
   @RequirePermission('pricing.write')
   @Put('step-types/:id/prices')

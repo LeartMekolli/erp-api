@@ -8,7 +8,13 @@ import { newId } from '../src/common/ids/uuid';
 import { PrismaService } from '../src/database/prisma.service';
 import { AccessTokenService } from '../src/modules/identity/access-token.service';
 import { speedChoicesResponseSchema } from '../src/modules/pricing/pricing-response';
-import { quoteResponseSchema, quoteResultResponseSchema, quoteSummaryResponseSchema } from '../src/modules/pricing/quote-response';
+import {
+  quotePreviewResultSchema,
+  quoteResponseSchema,
+  quoteResultResponseSchema,
+  quoteSummaryResponseSchema,
+} from '../src/modules/pricing/quote-response';
+import { pricedAssembly } from './assembly-fixtures';
 import { measuredDesign } from './catalog-fixtures';
 import { expectDocumented } from './documented';
 import { createTestTenant, createTestUser, deleteTestTenants } from './factories';
@@ -36,6 +42,15 @@ interface Staff {
     adjustments: { kind: string; percent: string; amount: string }[];
   };
 }
+interface Preview {
+  accepted: true;
+  price: { unit_price: string; total: string; lines: { label: string; amount: string }[] };
+  breakdown: {
+    total: string;
+    steps: { key: string }[];
+    parts: { position: number; product: { name: string }; quantity: number }[];
+  } | null;
+}
 interface Refused {
   accepted: false;
   reasons: { code: string; message: string; step?: string; rule_id?: string }[];
@@ -59,6 +74,7 @@ describe('pricing: saved quotes', () => {
     const as = (token: string) => ({
       post: (path: string, body: object) => http().post(path).set('Authorization', `Bearer ${token}`).send(body),
       put: (path: string, body: object) => http().put(path).set('Authorization', `Bearer ${token}`).send(body),
+      patch: (path: string, body: object) => http().patch(path).set('Authorization', `Bearer ${token}`).send(body),
       get: (path: string) => http().get(path).set('Authorization', `Bearer ${token}`),
     });
     return {
@@ -430,6 +446,72 @@ describe('pricing: saved quotes', () => {
     await tenant.member.get(`/pricing/quotes/${mine.id}/summary`).expect(200);
     await tenant.member.get(`/pricing/quotes/${mine.id}`).expect(403);
     await tenant.member.get('/pricing/quotes').expect(403);
+  });
+
+  describe('pricing without saving', () => {
+    it('previews a price without saving', async () => {
+      const tenant = await freshTenant();
+      const setup = await walkthrough(tenant);
+      const body = silverPolished(setup, { quantity: 20 });
+      const before = await quoteCount(tenant.id);
+
+      const previewed = await tenant.owner.post('/pricing/quotes/preview', body).expect(200);
+      expectDocumented(quotePreviewResultSchema, previewed.body);
+      const preview = previewed.body as Preview;
+      expect(preview.accepted).toBe(true);
+      expect(await quoteCount(tenant.id)).toBe(before);
+
+      const saved = await quote(tenant.owner, body);
+      expect(preview.price.total).toBe(saved.total);
+      expect(preview.price.unit_price).toBe(saved.unit_price);
+      expect(preview.price.lines).toEqual(saved.lines);
+      expect(await quoteCount(tenant.id)).toBe(before + 1);
+    });
+
+    it('answers the breakdown only with pricing.read', async () => {
+      const tenant = await freshTenant();
+      const setup = await walkthrough(tenant);
+
+      const member = await tenant.member.post('/pricing/quotes/preview', silverPolished(setup)).expect(200);
+      expectDocumented(quotePreviewResultSchema, member.body);
+      expect(member.body).toMatchObject({ accepted: true, breakdown: null });
+
+      const owner = await tenant.owner.post('/pricing/quotes/preview', silverPolished(setup)).expect(200);
+      const staff = owner.body as Preview;
+      expect(staff.breakdown?.steps.map((step) => step.key)).toEqual(['print_pattern', 'casting_tree', 'casting', 'polishing']);
+      expect(staff.breakdown?.total).toBe(staff.price.total);
+    });
+
+    it("lists an assembly's parts without quote ids", async () => {
+      const tenant = await freshTenant();
+      const set = await pricedAssembly(tenant.owner, prisma, { id: tenant.id, staffUserId: tenant.ownerId, runMetal });
+      const before = await quoteCount(tenant.id);
+
+      const response = await tenant.owner
+        .post('/pricing/quotes/preview', { product_id: set.set, options: { material: 'silver_925', finish: 'polished' }, quantity: 3 })
+        .expect(200);
+      expectDocumented(quotePreviewResultSchema, response.body);
+      const parts = (response.body as Preview).breakdown!.parts;
+      expect(parts.map((part) => [part.product.name, part.quantity])).toEqual([
+        ['Pendant', 3],
+        ['Bail', 6],
+      ]);
+      for (const part of parts) expect(part).not.toHaveProperty('quote_id');
+      expect(await quoteCount(tenant.id)).toBe(before);
+    });
+
+    it('refuses as a saved quote would', async () => {
+      const tenant = await freshTenant();
+      const setup = await walkthrough(tenant);
+      const body = silverPolished(setup, { options: { material: 'brass', finish: 'gold_plated' } });
+
+      const saved = await tenant.owner.post('/pricing/quotes', body).expect(200);
+      const previewed = await tenant.owner.post('/pricing/quotes/preview', body).expect(200);
+      expectDocumented(quotePreviewResultSchema, previewed.body);
+      expect(previewed.body).toEqual(saved.body);
+      expect((previewed.body as Refused).reasons.map((reason) => reason.code)).toEqual(['rule_requires']);
+      expect(await quoteCount(tenant.id)).toBe(0);
+    });
   });
 
   it("quotes for a customer of the workspace only, with the customer's own group", async () => {

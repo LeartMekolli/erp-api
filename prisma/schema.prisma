@@ -669,6 +669,8 @@ model Unit {
   dimension String
   // Base units of the dimension per one of this unit.
   factor    Decimal  @db.Decimal(18, 9)
+  // A retired unit stays for what already uses it but can't be picked again.
+  active    Boolean  @default(true)
   createdAt DateTime @default(now()) @map("created_at")
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -700,6 +702,7 @@ model Material {
   overrideReason   String?   @map("override_reason")
   overrideAt       DateTime? @map("override_at")
   overrideByUserId String?   @map("override_by_user_id") @db.Uuid
+  active           Boolean   @default(true)
   createdAt        DateTime  @default(now()) @map("created_at")
   updatedAt        DateTime  @updatedAt @map("updated_at")
 
@@ -734,6 +737,7 @@ model OptionGroup {
   tenantId  String   @default(dbgenerated("(current_setting('app.current_tenant_id'::text))::uuid")) @map("tenant_id") @db.Uuid
   key       String
   name      String
+  active    Boolean  @default(true)
   createdAt DateTime @default(now()) @map("created_at")
 
   tenant Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -753,6 +757,7 @@ model OptionValue {
   key        String
   name       String
   materialId String?  @map("material_id") @db.Uuid
+  active     Boolean  @default(true)
   createdAt  DateTime @default(now()) @map("created_at")
 
   tenant      Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -813,6 +818,7 @@ model Category {
   requiredMeasures String[] @map("required_measures")
   // The workflow its products go through, unless a product has its own (D33).
   workflowId       String?  @map("workflow_id") @db.Uuid
+  active           Boolean  @default(true)
   createdAt        DateTime @default(now()) @map("created_at")
 
   tenant   Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -840,8 +846,8 @@ model Product {
   materialId    String?  @map("material_id") @db.Uuid
   // { mode: none } | { mode: range, min, max } | { mode: named, sizes: [{ key, scale }] }, scales as decimal strings (C3).
   sizing        Json
-  // active
-  status        String   @default("active")
+  // A retired product stays for what already uses it but is no longer visible to customers or quotable by them.
+  active        Boolean  @default(true)
   // Customers see a product only once staff publish it (Customers spec, goal 11).
   published     Boolean  @default(false)
   // Set for a customer's private product; null for the shared catalog (goal 7).

@@ -102,6 +102,7 @@ describe("portal: save a quote as the customer's own product", () => {
     const sam = await person(emails.sam);
 
     return {
+      tenantId: tenant.id,
       staff,
       setup,
       luna,
@@ -182,6 +183,15 @@ describe("portal: save a quote as the customer's own product", () => {
     expect((await w.anna.get(portal(w.luna, `/quotes/${original.id}`)).expect(200)).body).toMatchObject({
       unit_price: original.unit_price,
     });
+  });
+
+  it('hides a product whose active is false', async () => {
+    const w = await workspace();
+    expect(await catalog(w.anna, w.luna)).toContain('Custom cast part');
+
+    await prisma.inTenant(w.tenantId, (tx) => tx.product.update({ where: { id: w.setup.productId }, data: { active: false } }));
+
+    expect(await catalog(w.anna, w.luna)).not.toContain('Custom cast part');
   });
 
   it("a private copy runs its source's own workflow", async () => {

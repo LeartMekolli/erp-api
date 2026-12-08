@@ -9,6 +9,7 @@ import { checkResponseSchema } from '../src/modules/catalog/check-response';
 import { AccessTokenService } from '../src/modules/identity/access-token.service';
 import { measuredDesign } from './catalog-fixtures';
 import { expectDocumented } from './documented';
+import { registerMetal } from './feed-metal';
 import { createTestTenant, createTestUser, deleteTestTenants } from './factories';
 
 interface Accepted {
@@ -30,6 +31,7 @@ describe('catalog: checking a configuration', () => {
   const createdTenants: string[] = [];
   // Feed snapshots are platform-wide and outlive test runs; a metal of this run's own has none.
   const runMetal = `testmetal_${randomBytes(4).toString('hex')}`;
+  let cleanupMetal: () => Promise<void>;
 
   const http = () => request(app.getHttpServer());
 
@@ -134,9 +136,11 @@ describe('catalog: checking a configuration', () => {
     await app.init();
     prisma = moduleRef.get(PrismaService);
     tokens = moduleRef.get(AccessTokenService);
+    cleanupMetal = await registerMetal(runMetal);
   });
 
   afterAll(async () => {
+    await cleanupMetal();
     await deleteTestTenants(prisma, createdTenants);
     await app.close();
   });

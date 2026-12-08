@@ -1,8 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomInt } from 'node:crypto';
 import { z } from 'zod';
-import { decodeCursor } from '../../common/pagination/cursor';
-import { paginationQuerySchema, toPage } from '../../common/pagination/page';
+import { paginationQuerySchema } from '../../common/pagination/page';
 import type { Page } from '../../common/pagination/page';
 import { ConfigService } from '../../config/config.service';
 import { PrismaService } from '../../database/prisma.service';
@@ -10,12 +9,20 @@ import { Prisma } from '../../generated/prisma/client';
 import type { Category } from '../../generated/prisma/client';
 import { MEASURE_TYPES } from '../files/measurers';
 import type { MeasureType } from '../files/measurers';
+import { AuditService } from '../audit/audit.service';
+import type { TenantAuth } from '../identity/auth-context';
 import { resolveScale } from './config-check';
 import type { Refusal } from './config-check';
+import { listCursor, listOrderBy, listPage, listPageWhere, nameContains, searchAndSortQuerySchema } from './list-query';
+import { assertNameFree, catalogKeyFor, keyTaken } from './names';
 import { PRODUCT_KINDS, partSizeSchema } from './product-response';
 import type { CategoryResponse, ProductResponse } from './product-response';
+import { assertCanRetire, assertNotRetired, includeRetiredQuerySchema, wantsRetired } from './retire';
+import type { PickedItem } from './retire';
 import { sizingSchema } from './scaling';
 import type { ScalableMeasure, Sizing } from './scaling';
+import { categoryUsage, emptyCategoryUsage } from './usage';
+import type { CategoryUsage } from './usage-response';
 import { visibleTo } from './visibility';
 
 const keySchema = z.string().regex(/^[a-z][a-z0-9_]{0,63}$/, 'lowercase letters, digits and _, starting with a letter');
@@ -26,20 +33,37 @@ const uniqueIds = (max: number) =>
     .max(max)
     .refine((ids) => new Set(ids).size === ids.length, 'ids must not repeat');
 
+const requiredMeasuresSchema = z
+  .array(z.enum(MEASURE_TYPES))
+  .refine((types) => new Set(types).size === types.length, 'measures must not repeat');
+
 export const createCategorySchema = z.object({
-  key: keySchema,
+  /** Left out: made from the name, numbered when taken (`rings`, `rings_2`). */
+  key: keySchema.optional(),
   name: nameSchema,
-  required_measures: z
-    .array(z.enum(MEASURE_TYPES))
-    .refine((types) => new Set(types).size === types.length, 'measures must not repeat')
-    .default([]),
+  required_measures: requiredMeasuresSchema.default([]),
 });
 
-export const productListQuerySchema = paginationQuerySchema.extend({ customer_id: z.uuid().optional() });
+/** Key and workflow stay as they are; `required_measures` replaces the whole list. `active: false` retires the category, `true` brings it back. */
+export const updateCategorySchema = z
+  .object({ name: nameSchema.optional(), required_measures: requiredMeasuresSchema.optional(), active: z.boolean().optional() })
+  .strict();
+
+export const productListQuerySchema = paginationQuerySchema.extend({
+  customer_id: z.uuid().optional(),
+  category_id: z.uuid().optional(),
+  kind: z.enum(PRODUCT_KINDS).optional(),
+  published: z.enum(['true', 'false']).optional(),
+  /** `shared`: the shared catalog; `private`: products that belong to a customer. */
+  scope: z.enum(['shared', 'private']).optional(),
+  ...searchAndSortQuerySchema.shape,
+  ...includeRetiredQuerySchema.shape,
+});
 
 export const createProductSchema = z.object({
   category_id: z.uuid(),
-  key: keySchema,
+  /** Left out: made from the name, numbered when taken. */
+  key: keySchema.optional(),
   name: nameSchema,
   kind: z.enum(PRODUCT_KINDS),
   sizing: sizingSchema.default({ mode: 'none' }),
@@ -57,6 +81,8 @@ export const updateProductSchema = z.object({
   published: z.boolean().optional(),
   /** Null returns the product to the shared catalog. */
   customer_id: z.uuid().nullable().optional(),
+  /** `false` retires the product, `true` brings it back. */
+  active: z.boolean().optional(),
 });
 
 export const productOptionsInputSchema = z.object({
@@ -118,25 +144,53 @@ export interface ProductForCheck {
 
 const productInclude = {
   fileVersion: { select: { id: true, fileId: true } },
+  category: { select: { id: true, name: true } },
+  material: { select: { id: true, name: true } },
   optionGroups: { orderBy: { position: 'asc' } },
   optionValues: { include: { value: { select: { groupId: true } } } },
   parts: { orderBy: { position: 'asc' }, include: { part: { select: { id: true, name: true } } } },
 } satisfies Prisma.ProductInclude;
 type ProductRow = Prisma.ProductGetPayload<{ include: typeof productInclude }>;
 
-function toCategory(row: Category): CategoryResponse {
-  return { id: row.id, key: row.key, name: row.name, required_measures: row.requiredMeasures as MeasureType[] };
+function toCategory(row: Category, workflow: CategoryResponse['workflow'], usage: CategoryUsage): CategoryResponse {
+  return {
+    id: row.id,
+    key: row.key,
+    name: row.name,
+    required_measures: row.requiredMeasures as MeasureType[],
+    active: row.active,
+    workflow,
+    used_by: usage,
+  };
+}
+
+/** Categories as clients see them: their workflows and usage read once for all the rows. */
+async function categoryResponses(tx: Prisma.TransactionClient, rows: Category[]): Promise<CategoryResponse[]> {
+  const workflowIds = [...new Set(rows.flatMap((row) => (row.workflowId ? [row.workflowId] : [])))];
+  const workflows = new Map(
+    (await tx.workflow.findMany({ where: { id: { in: workflowIds } }, select: { id: true, name: true } })).map((workflow) => [workflow.id, workflow]),
+  );
+  const usage = await categoryUsage(
+    tx,
+    rows.map((row) => row.id),
+  );
+  return rows.map((row) => {
+    const workflow = row.workflowId ? workflows.get(row.workflowId) : undefined;
+    return toCategory(row, workflow ? { id: workflow.id, name: workflow.name } : null, usage.get(row.id) ?? emptyCategoryUsage());
+  });
 }
 
 function toProduct(row: ProductRow): ProductResponse {
   return {
     id: row.id,
     category_id: row.categoryId,
+    category: { id: row.category.id, name: row.category.name },
     key: row.key,
     name: row.name,
     kind: row.kind as ProductResponse['kind'],
-    status: row.status,
+    active: row.active,
     material_id: row.materialId,
+    material: row.material ? { id: row.material.id, name: row.material.name } : null,
     sizing: row.sizing as Sizing,
     design_file: row.fileVersion ? { file_id: row.fileVersion.fileId, version_id: row.fileVersion.id } : null,
     options: row.optionGroups.map((group) => ({
@@ -155,6 +209,28 @@ function toProduct(row: ProductRow): ProductResponse {
   };
 }
 
+/**
+ * What a product points at, as the fields of its response name them: its category, fixed material, option
+ * groups, offered and default values, and (for an assembly) parts. A product can't be restored while any is retired.
+ */
+function restorePicks(row: ProductRow, categoryId: string, materialId: string | null): PickedItem[] {
+  const picks: PickedItem[] = [{ kind: 'category', id: categoryId, path: 'category_id' }];
+  if (materialId) picks.push({ kind: 'material', id: materialId, path: 'material_id' });
+  for (const [index, option] of toProduct(row).options.entries()) {
+    picks.push({ kind: 'option_group', id: option.group_id, path: `options.${index}.group_id` });
+    for (const [at, valueId] of option.value_ids.entries()) {
+      picks.push({ kind: 'option_value', id: valueId, path: `options.${index}.value_ids.${at}` });
+    }
+    if (option.default_value_id) {
+      picks.push({ kind: 'option_value', id: option.default_value_id, path: `options.${index}.default_value_id` });
+    }
+  }
+  for (const [index, part] of row.parts.entries()) {
+    picks.push({ kind: 'product', id: part.part.id, path: `parts.${index}.product_id` });
+  }
+  return picks;
+}
+
 /** An assembly has no sizing of its own and is never a customer's private product (Orders spec, B6). */
 function refuseAssemblyShape(kind: string, sizing: Sizing | undefined, customerId: string | null | undefined): void {
   if (kind !== 'assembly') return;
@@ -166,9 +242,10 @@ function refuseAssemblyShape(kind: string, sizing: Sizing | undefined, customerI
   }
 }
 
-function conflict(error: unknown, message: string): never {
-  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-    throw new ConflictException(message);
+/** A unique violation is the key (names are checked before), so it is a 409 `key_taken`. */
+function conflict(error: unknown, kind: 'category' | 'product', key: string | undefined): never {
+  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002' && key !== undefined) {
+    throw keyTaken(kind, key);
   }
   throw error;
 }
@@ -179,23 +256,67 @@ export class ProductsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
+    private readonly audit: AuditService,
   ) {}
 
   async createCategory(tenantId: string, input: z.infer<typeof createCategorySchema>): Promise<CategoryResponse> {
     try {
-      return toCategory(
-        await this.prisma.inTenant(tenantId, (tx) =>
-          tx.category.create({ data: { key: input.key, name: input.name, requiredMeasures: input.required_measures } }),
-        ),
-      );
+      return await this.prisma.inTenant(tenantId, async (tx) => {
+        await assertNameFree(tx, tenantId, 'category', input.name, {}, async (id) => (await categoryResponses(tx, [await this.findCategory(tx, id)]))[0]);
+        const key = input.key ?? (await catalogKeyFor(tx, tenantId, 'category', input.name, {}));
+        const row = await tx.category.create({ data: { key, name: input.name, requiredMeasures: input.required_measures } });
+        return (await categoryResponses(tx, [row]))[0];
+      });
     } catch (error) {
-      conflict(error, `A category with key ${input.key} already exists`);
+      conflict(error, 'category', input.key);
     }
   }
 
-  async listCategories(tenantId: string): Promise<CategoryResponse[]> {
-    const rows = await this.prisma.inTenant(tenantId, (tx) => tx.category.findMany({ orderBy: { id: 'asc' } }));
-    return rows.map(toCategory);
+  /** Retired categories are left out unless `includeRetired`. */
+  async listCategories(tenantId: string, includeRetired: boolean): Promise<CategoryResponse[]> {
+    return this.prisma.inTenant(tenantId, async (tx) =>
+      categoryResponses(tx, await tx.category.findMany({ where: includeRetired ? {} : { active: true }, orderBy: { id: 'asc' } })),
+    );
+  }
+
+  /**
+   * Renames a category or replaces its required measures. A measure the category didn't ask for before is
+   * a 409 `measure_missing` listing the active ready-made products whose pinned design file lacks it;
+   * removing measures always works.
+   */
+  async updateCategory(auth: TenantAuth, id: string, patch: z.infer<typeof updateCategorySchema>): Promise<CategoryResponse> {
+    return this.prisma.inTenant(auth.tenantId, async (tx) => {
+      const current = await this.findCategory(tx, id);
+      if (patch.name !== undefined) {
+        await assertNameFree(tx, auth.tenantId, 'category', patch.name, {}, async (otherId) => (await categoryResponses(tx, [await this.findCategory(tx, otherId)]))[0], id);
+      }
+      const before = current.requiredMeasures as MeasureType[];
+      if (patch.required_measures !== undefined) {
+        const added = patch.required_measures.filter((type) => !before.includes(type));
+        if (added.length > 0) {
+          await this.refuseMissingMeasures(tx, id, added);
+        }
+      }
+      // A category with active products can't be retired; a category has nothing to check on restore.
+      if (patch.active === false && current.active) {
+        await assertCanRetire(tx, 'category', id);
+      }
+      const row = await tx.category.update({
+        where: { id },
+        data: { name: patch.name, requiredMeasures: patch.required_measures, active: patch.active },
+      });
+      const after = row.requiredMeasures as MeasureType[];
+      if (row.name !== current.name || after.join() !== before.join() || row.active !== current.active) {
+        await this.audit.record(tx, {
+          actor: { type: 'user', id: auth.userId },
+          action: 'category.changed',
+          subject: { type: 'category', id },
+          before: { name: current.name, required_measures: before, active: current.active },
+          after: { name: row.name, required_measures: after, active: row.active },
+        });
+      }
+      return (await categoryResponses(tx, [row]))[0];
+    });
   }
 
   async create(tenantId: string, input: z.infer<typeof createProductSchema>): Promise<ProductResponse> {
@@ -205,10 +326,17 @@ export class ProductsService {
         await this.findCategory(tx, input.category_id);
         await this.checkMaterial(tx, input.material_id);
         await this.checkCustomer(tx, input.customer_id);
+        await assertNotRetired(tx, [
+          { kind: 'category', id: input.category_id, path: 'category_id' },
+          ...(input.material_id ? [{ kind: 'material' as const, id: input.material_id, path: 'material_id' }] : []),
+        ]);
+        const scope = { customerId: input.customer_id ?? null };
+        await this.assertProductNameFree(tx, tenantId, input.name, scope);
+        const key = input.key ?? (await catalogKeyFor(tx, tenantId, 'product', input.name, scope));
         const row = await tx.product.create({
           data: {
             categoryId: input.category_id,
-            key: input.key,
+            key,
             name: input.name,
             kind: input.kind,
             sizing: input.sizing,
@@ -221,27 +349,37 @@ export class ProductsService {
         return toProduct(row);
       });
     } catch (error) {
-      conflict(error, `A product with key ${input.key} already exists`);
+      conflict(error, 'product', input.key);
     }
   }
 
-  /** With `customer_id`, only the products that customer can see and quote. */
-  async list(tenantId: string, query: { limit: number; cursor?: string; customer_id?: string }): Promise<Page<ProductResponse>> {
+  /**
+   * With `customer_id`, only the products that customer can see and quote (never a retired one, so
+   * `include_retired` is ignored). Without it, retired products are left out unless `include_retired` is `true`.
+   */
+  async list(tenantId: string, query: z.infer<typeof productListQuerySchema>): Promise<Page<ProductResponse>> {
     const secret = this.config.get('APP_SECRET');
-    const after = query.cursor ? decodeCursor(query.cursor, secret) : undefined;
+    const after = listCursor(query.sort, query.cursor, secret);
+    // `visibleTo` has an OR of its own, so every condition is an AND of its own too.
+    const filters: Prisma.ProductWhereInput[] = [
+      query.customer_id ? visibleTo(query.customer_id) : wantsRetired(query) ? {} : { active: true },
+      query.category_id ? { categoryId: query.category_id } : {},
+      query.kind ? { kind: query.kind } : {},
+      query.published ? { published: query.published === 'true' } : {},
+      query.scope ? { customerId: query.scope === 'shared' ? null : { not: null } } : {},
+      nameContains(query.q),
+      listPageWhere(query.sort, after),
+    ];
     const rows = await this.prisma.inTenant(tenantId, async (tx) => {
       await this.checkCustomer(tx, query.customer_id);
       return tx.product.findMany({
-        where: {
-          ...(query.customer_id ? visibleTo(query.customer_id) : {}),
-          ...(after ? { id: { lt: after.id } } : {}),
-        },
-        orderBy: { id: 'desc' },
+        where: { AND: filters },
+        orderBy: listOrderBy(query.sort),
         take: query.limit + 1,
         include: productInclude,
       });
     });
-    const page = toPage(rows, query.limit, secret);
+    const page = listPage(rows, query.limit, query.sort, secret);
     return { data: page.data.map(toProduct), next_cursor: page.next_cursor };
   }
 
@@ -249,7 +387,8 @@ export class ProductsService {
     return this.prisma.inTenant(tenantId, async (tx) => toProduct(await this.find(tx, id)));
   }
 
-  async update(tenantId: string, id: string, patch: z.infer<typeof updateProductSchema>): Promise<ProductResponse> {
+  async update(auth: TenantAuth, id: string, patch: z.infer<typeof updateProductSchema>): Promise<ProductResponse> {
+    const tenantId = auth.tenantId;
     return this.prisma.inTenant(tenantId, async (tx) => {
       const current = await this.find(tx, id);
       refuseAssemblyShape(current.kind, patch.sizing, patch.customer_id);
@@ -262,9 +401,28 @@ export class ProductsService {
       }
       await this.checkMaterial(tx, patch.material_id ?? undefined);
       await this.checkCustomer(tx, patch.customer_id ?? undefined);
+      // A retired category or material can't be newly picked; a product can't come back while anything it points at is retired.
+      const categoryId = patch.category_id ?? current.categoryId;
+      const materialId = patch.material_id !== undefined ? patch.material_id : current.materialId;
+      if (patch.active === true && !current.active) {
+        await assertNotRetired(tx, restorePicks(current, categoryId, materialId));
+      } else {
+        const picks: PickedItem[] = [];
+        if (categoryId !== current.categoryId) picks.push({ kind: 'category', id: categoryId, path: 'category_id' });
+        if (materialId && materialId !== current.materialId) picks.push({ kind: 'material', id: materialId, path: 'material_id' });
+        await assertNotRetired(tx, picks);
+      }
+      if (patch.active === false && current.active) {
+        await assertCanRetire(tx, 'product', id);
+      }
       if (patch.customer_id !== undefined && patch.customer_id !== current.customerId && current.fileVersionId) {
         const message = "The product carries a customer's own design file; pin another file before changing its customer";
         await this.refuseOthersFile(tx, current.fileVersionId, patch.customer_id, message);
+      }
+      // The name is checked in the scope the product ends up in: a rename, a move between scopes, or both.
+      const customerId = patch.customer_id !== undefined ? patch.customer_id : current.customerId;
+      if ((patch.name !== undefined && patch.name !== current.name) || customerId !== current.customerId) {
+        await this.assertProductNameFree(tx, tenantId, patch.name ?? current.name, { customerId }, id);
       }
       const row = await tx.product.update({
         where: { id },
@@ -275,9 +433,19 @@ export class ProductsService {
           materialId: patch.material_id,
           published: patch.published,
           customerId: patch.customer_id,
+          active: patch.active,
         },
         include: productInclude,
       });
+      if (row.active !== current.active) {
+        await this.audit.record(tx, {
+          actor: { type: 'user', id: auth.userId },
+          action: 'product.changed',
+          subject: { type: 'product', id },
+          before: { name: current.name, active: current.active },
+          after: { name: row.name, active: row.active },
+        });
+      }
       return toProduct(row);
     });
   }
@@ -304,6 +472,16 @@ export class ProductsService {
           throw new BadRequestException(`Every value of group ${group.group_id} must belong to that group`);
         }
       }
+
+      // A retired group or value can't be newly offered.
+      const picks: PickedItem[] = [];
+      for (const [index, group] of input.groups.entries()) {
+        picks.push({ kind: 'option_group', id: group.group_id, path: `groups.${index}.group_id` });
+        for (const [at, valueId] of group.value_ids.entries()) {
+          picks.push({ kind: 'option_value', id: valueId, path: `groups.${index}.value_ids.${at}` });
+        }
+      }
+      await assertNotRetired(tx, picks);
 
       await tx.productOptionValue.deleteMany({ where: { productId: id } });
       await tx.productOptionGroup.deleteMany({ where: { productId: id } });
@@ -357,6 +535,12 @@ export class ProductsService {
           throw new BadRequestException({ message: 'A part is made at a size it offers', errors: [{ path: `parts.${index}.size`, message: reasons[0].message }] });
         }
       }
+
+      // A retired product can't be newly made a part.
+      await assertNotRetired(
+        tx,
+        input.parts.map((part, index) => ({ kind: 'product' as const, id: part.product_id, path: `parts.${index}.product_id` })),
+      );
 
       await tx.assemblyPart.deleteMany({ where: { assemblyId: id } });
       await tx.assemblyPart.createMany({
@@ -502,12 +686,42 @@ export class ProductsService {
     };
   }
 
+  private async assertProductNameFree(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    name: string,
+    scope: { customerId: string | null },
+    exceptId?: string,
+  ): Promise<void> {
+    await assertNameFree(tx, tenantId, 'product', name, scope, async (id) => toProduct(await this.find(tx, id)), exceptId);
+  }
+
   private async find(tx: Prisma.TransactionClient, id: string): Promise<ProductRow> {
     const row = await tx.product.findUnique({ where: { id }, include: productInclude });
     if (!row) {
       throw new NotFoundException('Product not found');
     }
     return row;
+  }
+
+  /** The category's active ready-made products whose pinned design file lacks any of `measures`: a 409 `measure_missing`. */
+  private async refuseMissingMeasures(tx: Prisma.TransactionClient, categoryId: string, measures: MeasureType[]): Promise<void> {
+    const pinned = await tx.product.findMany({
+      where: { categoryId, kind: 'ready_made', active: true, fileVersionId: { not: null } },
+      select: { id: true, name: true, fileVersion: { select: { measures: { select: { type: true } } } } },
+      orderBy: { id: 'asc' },
+    });
+    const lacking = pinned.filter((product) => {
+      const present = new Set((product.fileVersion?.measures ?? []).map((measure) => measure.type));
+      return measures.some((type) => !present.has(type));
+    });
+    if (lacking.length > 0) {
+      throw new ConflictException({
+        code: 'measure_missing',
+        message: `Some ready-made products' design files lack a measure: ${measures.join(', ')}`,
+        products: lacking.map((product) => ({ id: product.id, name: product.name })),
+      });
+    }
   }
 
   private async findCategory(tx: Prisma.TransactionClient, id: string): Promise<Category> {

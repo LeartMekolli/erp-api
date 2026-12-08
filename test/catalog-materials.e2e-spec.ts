@@ -9,6 +9,7 @@ import { PrismaService } from '../src/database/prisma.service';
 import { materialResponseSchema } from '../src/modules/catalog/material-response';
 import { AccessTokenService } from '../src/modules/identity/access-token.service';
 import { expectDocumented } from './documented';
+import { registerMetal } from './feed-metal';
 import { createTestTenant, createTestUser, deleteTestTenants } from './factories';
 
 interface MaterialBody {
@@ -52,6 +53,7 @@ describe('catalog: materials', () => {
   const brass = { key: 'brass', name: 'Brass', priced_unit: 'g', density_g_cm3: '8.5', price_source: 'manual', manual_price: '0.012' };
   // Feed snapshots are platform-wide and outlive test runs; a metal of this run's own has none.
   const runMetal = `testmetal_${randomBytes(4).toString('hex')}`;
+  let cleanupMetal: () => Promise<void>;
   const silver = {
     key: 'silver_925',
     name: 'Silver 925',
@@ -72,9 +74,11 @@ describe('catalog: materials', () => {
     await app.init();
     prisma = moduleRef.get(PrismaService);
     tokens = moduleRef.get(AccessTokenService);
+    cleanupMetal = await registerMetal(runMetal);
   });
 
   afterAll(async () => {
+    await cleanupMetal();
     await deleteTestTenants(prisma, createdTenants);
     await app.close();
   });
@@ -139,7 +143,14 @@ describe('catalog: materials', () => {
     expect(edited.body).toMatchObject({ name: 'Brass CuZn37', current_price: { unit_price: '0.015' } });
 
     // Switching to a feed without a fallback leaves the material incomplete.
-    await http().patch(`/catalog/materials/${id}`).set(auth(tenant.ownerToken)).send({ price_source: 'feed', feed_metal: 'copper' }).expect(400);
+    // The metal is known (registered), so the 400 is for the missing fallback, not for `feed_metal_unknown`.
+    const incomplete = await http()
+      .patch(`/catalog/materials/${id}`)
+      .set(auth(tenant.ownerToken))
+      .send({ price_source: 'feed', feed_metal: runMetal })
+      .expect(400);
+    expect(JSON.stringify(incomplete.body)).toContain('fallback_price');
+    expect(JSON.stringify(incomplete.body)).not.toContain('feed_metal_unknown');
   });
 
   it('overrides a price by hand, audited, and removes the override', async () => {
@@ -171,6 +182,23 @@ describe('catalog: materials', () => {
       before: { override_price: null },
       after: { override_price: '0.95', reason: 'agreed with supplier' },
     });
+  });
+
+  it('names who set the override', async () => {
+    const tenant = await createTestTenant(prisma);
+    createdTenants.push(tenant.id);
+    const ana = await createTestUser(prisma, tenant.id, { roles: ['owner'], name: 'Ana Kola' });
+    const token = (await tokens.issueForUser(tenant.id, ana.id)).accessToken;
+    const { id } = (await create(token, silver).expect(201)).body as MaterialBody;
+    await http().put(`/catalog/materials/${id}/price-override`).set(auth(token)).send({ price: '0.95' }).expect(200);
+
+    const got = await http().get(`/catalog/materials/${id}`).set(auth(token)).expect(200);
+    expectDocumented(materialResponseSchema, got.body);
+    expect((got.body as { override: { by: unknown } }).override.by).toEqual({ id: ana.id, name: 'Ana Kola' });
+
+    const listed = await http().get('/catalog/materials').set(auth(token)).expect(200);
+    const row = (listed.body as { data: { id: string; override: { by: unknown } }[] }).data.find((m) => m.id === id);
+    expect(row?.override.by).toEqual({ id: ana.id, name: 'Ana Kola' });
   });
 
   it("keeps a tenant's materials to itself", async () => {

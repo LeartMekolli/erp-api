@@ -4,6 +4,7 @@ import { AuditModule } from '../audit/audit.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { CheckController } from './check.controller';
 import { CheckService } from './check.service';
+import { FeedMetalsController } from './feed-metals.controller';
 import { MaterialsController } from './materials.controller';
 import { MaterialsService } from './materials.service';
 import { OptionsController } from './options.controller';
@@ -22,7 +23,7 @@ import { UnitsController } from './units.controller';
 /** Products, choices, materials and units: what a tenant can make and sell (Catalog spec). */
 @Module({
   imports: [AuditModule, NotificationsModule],
-  controllers: [UnitsController, MaterialsController, OptionsController, ProductsController, CheckController],
+  controllers: [UnitsController, FeedMetalsController, MaterialsController, OptionsController, ProductsController, CheckController],
   providers: [
     UnitsService,
     MaterialsService,

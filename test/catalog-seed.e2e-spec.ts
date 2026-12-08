@@ -43,11 +43,11 @@ describe('catalog demo seed', () => {
     // the pendant, the bail and the set made of them.
     expect(await seedCatalog(prisma, tenant.id)).toEqual({
       categories: 3,
-      materials: 7,
+      materials: 8,
       optionGroups: 2,
-      optionValues: 9,
+      optionValues: 10,
       optionRules: 2,
-      products: 6,
+      products: 7,
     });
     expect(await seedCatalog(prisma, tenant.id)).toEqual({
       categories: 0,
@@ -57,6 +57,29 @@ describe('catalog demo seed', () => {
       optionRules: 0,
       products: 0,
     });
+  });
+
+  it('seeds one retired material, value and product, and a material overridden by staff', async () => {
+    const tenant = await createTestTenant(prisma);
+    createdTenants.push(tenant.id);
+    const staff = await createTestUser(prisma, tenant.id, { roles: ['owner'] });
+
+    await seedCatalog(prisma, tenant.id, { overrideByUserId: staff.id });
+    // A second run keeps the override and the retired rows as they are.
+    await seedCatalog(prisma, tenant.id, { overrideByUserId: staff.id });
+
+    const rows = await prisma.inTenant(tenant.id, async (tx) => ({
+      materials: await tx.material.findMany({ where: { active: false } }),
+      values: await tx.optionValue.findMany({ where: { active: false }, include: { productOffers: true } }),
+      products: await tx.product.findMany({ where: { active: false } }),
+      overridden: await tx.material.findMany({ where: { overrideByUserId: staff.id } }),
+    }));
+    expect(rows.materials.map((material) => material.name)).toEqual(['Brass (old supplier)']);
+    expect(rows.values.map((value) => [value.name, value.productOffers.length])).toEqual([['Satin', 0]]);
+    expect(rows.products.map((product) => product.name)).toEqual(['Signet ring (discontinued)']);
+    expect(rows.overridden).toHaveLength(1);
+    expect(rows.overridden[0]).toMatchObject({ overridePrice: expect.anything(), overrideReason: expect.any(String) });
+    expect(rows.overridden[0].overrideAt).toBeInstanceOf(Date);
   });
 
   it('makes the pendant set of a pendant and a bail, ready-made, with the design given', async () => {

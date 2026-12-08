@@ -67,6 +67,8 @@ export const STEP_PRICE_PROBLEMS = [
   'unit_mismatch',
   'density_missing',
   'material_not_found',
+  'material_retired',
+  'unit_retired',
 ] as const;
 export type StepPriceProblem = (typeof STEP_PRICE_PROBLEMS)[number];
 

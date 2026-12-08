@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { PrismaService } from '../../database/prisma.service';
 import type { Material, Prisma, StepPrice } from '../../generated/prisma/client';
 import { UnitsService } from '../catalog/units';
-import type { Dimension, UnitDef } from '../catalog/units';
+import { assertNotRetired } from '../catalog/retire';
+import type { Dimension, UnitDef, UnitRow } from '../catalog/units';
 import { AuditService } from '../audit/audit.service';
 import type { TenantAuth } from '../identity/auth-context';
 import { MEASURE_DIMENSION, blocksSchema } from './blocks';
@@ -110,6 +111,8 @@ export class StepPricesService {
     }
     if (input.material_id) {
       await this.findMaterial(tx, input.material_id);
+      // A retired material can't get a new price: a 409 `material_retired` at `material_id`.
+      await assertNotRetired(tx, [{ kind: 'material', id: input.material_id, path: 'material_id' }]);
     }
     const problems = await this.checkBlocks(tx, input.blocks);
     if (problems.length > 0) {
@@ -124,13 +127,15 @@ export class StepPricesService {
    * its block's field, with messages that name no keys (they are shown to people).
    */
   private async checkBlocks(tx: Prisma.TransactionClient, blocks: Block[]): Promise<PriceProblem[]> {
-    const units: UnitDef[] = await this.units.all(tx);
+    // Retired units are read too, so a retired one is reported as `unit_retired`, not `unit_unknown`.
+    const units: UnitRow[] = await this.units.all(tx, { includeRetired: true });
     const problems: PriceProblem[] = [];
     const problem = (path: string, code: StepPriceProblem, message: string) => problems.push({ path, code, message });
 
     const unit = (path: string, key: string): UnitDef | null => {
       const found = units.find((candidate) => candidate.key === key);
       if (!found) problem(path, 'unit_unknown', 'There is no such unit.');
+      else if (!found.active) problem(path, 'unit_retired', 'This unit is retired.');
       return found ?? null;
     };
     const fitsMeasure = (at: string, measure: keyof typeof MEASURE_DIMENSION, unitKey: string) => {
@@ -150,6 +155,7 @@ export class StepPricesService {
         problem(path, 'material_not_found', 'There is no such material.');
         return null;
       }
+      if (!material.active) problem(path, 'material_retired', 'This material is retired.');
       const pricedUnit = units.find((candidate) => candidate.key === material.pricedUnit);
       return pricedUnit ? { key: material.key, densityGCm3: material.densityGCm3, pricedUnit } : null;
     };
