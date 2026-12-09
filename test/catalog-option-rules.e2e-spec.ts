@@ -124,12 +124,30 @@ describe('catalog: option rules stay consistent with retiring', () => {
     expectDocumented(ruleTakenResponseSchema, repeated.body);
     expect(repeated.body).toMatchObject({ code: 'rule_exists', rule: { id: first.id } });
 
-    const contradicting = await rule('excludes', gold.id, [raw.id]).expect(409);
-    expectDocumented(ruleTakenResponseSchema, contradicting.body);
-    expect(contradicting.body).toMatchObject({ code: 'rule_conflict', rule: { id: first.id } });
-
     // Another target set of the same kind is a separate rule, both apply.
     await rule('requires', gold.id, [polished.id]).expect(201);
+
+    // Excluding Raw still leaves Polished, so Gold can be picked; excluding Polished as well can't.
+    await rule('excludes', gold.id, [raw.id]).expect(201);
+    const contradicting = await rule('excludes', gold.id, [polished.id]).expect(409);
+    expectDocumented(ruleTakenResponseSchema, contradicting.body);
+    expect(contradicting.body).toMatchObject({ code: 'rule_conflict', rule: { id: first.id } });
+  });
+
+  it("refuses a rule that contradicts another value's rule", async () => {
+    const { rule, gold, polished } = await freshTenant();
+    // Polished excludes Gold, so choosing Gold and Polished together always fails.
+    const excludes = (await rule('excludes', polished.id, [gold.id]).expect(201)).body as Rule;
+
+    const refused = await rule('requires', gold.id, [polished.id]).expect(409);
+    expect(refused.body).toMatchObject({ code: 'rule_conflict', rule: { id: excludes.id } });
+  });
+
+  it('refuses a rule between two values of one group', async () => {
+    const { rule, gold, polished, raw } = await freshTenant();
+    const refused = await rule('requires', raw.id, [gold.id, polished.id]).expect(400);
+    expect(refused.body).toMatchObject({ errors: [{ path: 'target_value_ids.1' }] });
+    await rule('excludes', raw.id, [polished.id]).expect(400);
   });
 
   it('audits creating and deleting a rule, and renaming a value', async () => {
@@ -173,12 +191,12 @@ describe('catalog: option rules stay consistent with retiring', () => {
     expect(refused.body).toMatchObject({ code: 'in_use', rules: [{ id: created.id }] });
   });
 
-  it('retires and restores a group holding both ends of a rule', async () => {
-    const { rule, retireGroup, finish, polished, raw } = await freshTenant();
-    await rule('requires', raw.id, [polished.id]).expect(201);
+  it("retires and restores the group of a rule's own value", async () => {
+    const { rule, retireGroup, metal, gold, polished } = await freshTenant();
+    await rule('requires', gold.id, [polished.id]).expect(201);
 
-    await retireGroup(finish.id).expect(200);
-    await retireGroup(finish.id, true).expect(200);
+    await retireGroup(metal.id).expect(200);
+    await retireGroup(metal.id, true).expect(200);
   });
 
   it('refuses to restore a value or group whose required targets are retired', async () => {

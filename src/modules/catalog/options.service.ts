@@ -7,7 +7,7 @@ import { AuditService } from '../audit/audit.service';
 import type { TenantAuth } from '../identity/auth-context';
 import { assertNameFree, catalogKeyFor, keyTaken } from './names';
 import type { OptionGroupResponse, OptionRuleResponse, OptionValueResponse } from './option-response';
-import { assertRuleIsNew, assertRuleValuesLive, assertRulesKeepTargets, ruleResponses } from './option-rules';
+import { assertRuleCrossesGroups, assertRuleIsNew, assertRuleValuesLive, assertRulesKeepTargets, ruleResponses } from './option-rules';
 import { assertCanRetire, assertNotRetired } from './retire';
 import type { PickedItem } from './retire';
 import { emptyOptionGroupUsage, emptyOptionValueUsage, optionGroupUsage, optionValueUsage } from './usage';
@@ -240,7 +240,10 @@ export class OptionsService {
     });
   }
 
-  /** Refuses retired values (`option_value_retired`), a repeated rule (`rule_exists`) and a contradicting one (`rule_conflict`). */
+  /**
+   * Refuses a target in the value's own group (400), retired values (`option_value_retired`), a repeated
+   * rule (`rule_exists`) and one leaving a value that can never be picked (`rule_conflict`).
+   */
   async createRule(auth: TenantAuth, input: z.infer<typeof createRuleSchema>): Promise<OptionRuleResponse> {
     return this.prisma.inTenant(auth.tenantId, async (tx) => {
       const ids = [input.value_id, ...input.target_value_ids];
@@ -248,6 +251,7 @@ export class OptionsService {
       if ((await tx.optionValue.count({ where: { id: { in: ids } } })) !== ids.length) {
         throw new NotFoundException('Option value not found');
       }
+      await assertRuleCrossesGroups(tx, input);
       await assertRuleValuesLive(tx, input);
       await assertRuleIsNew(tx, input);
       const rule = await tx.optionRule.create({

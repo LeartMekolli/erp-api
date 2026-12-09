@@ -149,10 +149,12 @@ export class OptionsController {
     summary: 'Create a rule between option values.',
     description:
       '`excludes`: choosing the value rules out every target. `requires`: choosing the value needs at least one of ' +
-      'the targets. Targets may come from any group. A retired value, or one in a retired group, is a 409 ' +
+      'the targets. Targets come from other groups than the value: a configuration holds one value per group, so a ' +
+      'target in its own group is a 400 on `target_value_ids.N`. A retired value, or one in a retired group, is a 409 ' +
       '`option_value_retired` with its `path`. The same kind, value and targets as an existing rule, in any order, is ' +
-      'a 409 `rule_exists`; requiring and excluding the same target on one value is a 409 `rule_conflict`. Both carry ' +
-      'the existing `rule`. Recorded in the audit log.',
+      'a 409 `rule_exists`. A rule that would leave a value impossible to pick, because every live target of one of its ' +
+      '`requires` rules is excluded (an `excludes` rule works both ways), is a 409 `rule_conflict`. Both carry the ' +
+      'existing `rule` involved. Recorded in the audit log.',
     body: createRuleSchema,
     response: optionRuleResponseSchema,
     errors: [400, 404, { status: 409, schema: retiredResponseSchema }, { status: 409, schema: ruleTakenResponseSchema }],

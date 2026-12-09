@@ -1,4 +1,4 @@
-import { ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import type { Prisma } from '../../generated/prisma/client';
 import type { OptionRuleResponse } from './option-response';
 
@@ -60,30 +60,115 @@ export async function assertRuleValuesLive(
 }
 
 /**
- * A rule may not repeat one on the same value (same kind and targets, in any order: 409 `rule_exists`) or
- * contradict one (the other kind, sharing a target: 409 `rule_conflict`). `rule` is the existing rule.
+ * A configuration holds one value per group, so a target in the value's own group could never be chosen
+ * beside it: a 400 on the first such `target_value_ids.N`.
+ */
+export async function assertRuleCrossesGroups(
+  tx: Prisma.TransactionClient,
+  input: { value_id: string; target_value_ids: string[] },
+): Promise<void> {
+  const rows = await tx.optionValue.findMany({
+    where: { id: { in: [input.value_id, ...input.target_value_ids] } },
+    select: { id: true, groupId: true },
+  });
+  const groupOf = new Map(rows.map((row) => [row.id, row.groupId]));
+  const index = input.target_value_ids.findIndex((id) => groupOf.get(id) === groupOf.get(input.value_id));
+  if (index >= 0) {
+    throw new BadRequestException({
+      message: 'A rule cannot target a value of its own group: a configuration holds one value per group',
+      errors: [{ path: `target_value_ids.${index}`, message: 'must be a value of another group' }],
+    });
+  }
+}
+
+/** A rule as the contradiction check reads it: a `requires` rule's targets are its live ones only. */
+interface RuleShape {
+  id: string;
+  kind: 'excludes' | 'requires';
+  valueId: string;
+  targets: string[];
+}
+
+const shapeOf = (rule: OptionRuleResponse): RuleShape => ({
+  id: rule.id,
+  kind: rule.kind,
+  valueId: rule.value_id,
+  targets: rule.kind === 'requires' ? rule.targets.filter((target) => target.active).map((target) => target.id) : rule.target_value_ids,
+});
+
+/**
+ * The `requires` rules whose value can never be picked: every live target is ruled out for it. An
+ * `excludes` rule works both ways, since choosing both values fails whichever one carries the rule.
+ */
+function unpickable(rules: RuleShape[]): RuleShape[] {
+  const excluded = new Map<string, Set<string>>();
+  const exclude = (a: string, b: string): void => {
+    const set = excluded.get(a);
+    if (set) set.add(b);
+    else excluded.set(a, new Set([b]));
+  };
+  for (const rule of rules) {
+    if (rule.kind !== 'excludes') continue;
+    for (const target of rule.targets) {
+      exclude(rule.valueId, target);
+      exclude(target, rule.valueId);
+    }
+  }
+  return rules.filter(
+    (rule) => rule.kind === 'requires' && rule.targets.length > 0 && rule.targets.every((target) => excluded.get(rule.valueId)?.has(target)),
+  );
+}
+
+/**
+ * A rule may not repeat one on the same value (same kind and targets, in any order: 409 `rule_exists`),
+ * nor leave a value that can never be picked (409 `rule_conflict`): a `requires` rule whose every live
+ * target the value's own or other values' `excludes` rules rule out. `rule` is the existing rule involved.
+ * Contradictions already in place before this rule don't refuse it.
  */
 export async function assertRuleIsNew(
   tx: Prisma.TransactionClient,
   input: { kind: 'excludes' | 'requires'; value_id: string; target_value_ids: string[] },
 ): Promise<void> {
-  const existing = await ruleResponses(tx, { valueId: input.value_id });
+  const ids = [input.value_id, ...input.target_value_ids];
+  // Every rule on or towards these values: the only ones the new rule can combine with.
+  const existing = await ruleResponses(tx, {
+    OR: [{ valueId: { in: ids } }, { targets: { some: { valueId: { in: ids } } } }],
+  });
   const wanted = new Set(input.target_value_ids);
   const same = existing.find(
     (rule) =>
-      rule.kind === input.kind && rule.target_value_ids.length === wanted.size && rule.target_value_ids.every((id) => wanted.has(id)),
+      rule.value_id === input.value_id &&
+      rule.kind === input.kind &&
+      rule.target_value_ids.length === wanted.size &&
+      rule.target_value_ids.every((id) => wanted.has(id)),
   );
   if (same) {
     throw new ConflictException({ code: 'rule_exists', message: 'The same rule already exists', rule: same });
   }
-  const clash = existing.find((rule) => rule.kind !== input.kind && rule.target_value_ids.some((id) => wanted.has(id)));
-  if (clash) {
-    throw new ConflictException({
-      code: 'rule_conflict',
-      message: 'A value cannot both require and exclude the same value',
-      rule: clash,
-    });
-  }
+
+  const NEW = 'new';
+  const shapes = existing.map(shapeOf);
+  const before = new Set(unpickable(shapes).map((rule) => rule.id));
+  const broken = unpickable([...shapes, { id: NEW, kind: input.kind, valueId: input.value_id, targets: input.target_value_ids }]).find(
+    (rule) => !before.has(rule.id),
+  );
+  if (!broken) return;
+  // A new `requires` rule is broken by an existing `excludes` between its value and a target; a new
+  // `excludes` rule breaks an existing `requires` rule.
+  const involved =
+    broken.id === NEW
+      ? existing.find(
+          (rule) =>
+            rule.kind === 'excludes' &&
+            ((rule.value_id === input.value_id && rule.target_value_ids.some((id) => wanted.has(id))) ||
+              (wanted.has(rule.value_id) && rule.target_value_ids.includes(input.value_id))),
+        )
+      : existing.find((rule) => rule.id === broken.id);
+  throw new ConflictException({
+    code: 'rule_conflict',
+    message: 'This rule would leave a value that can never be picked: every value it requires is excluded',
+    rule: involved,
+  });
 }
 
 /**
