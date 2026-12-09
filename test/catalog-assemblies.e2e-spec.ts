@@ -92,8 +92,8 @@ describe('catalog: assemblies', () => {
     const pendant = await readyMade('pendant_part', 'Pendant', {
       mode: 'named',
       sizes: [
-        { key: 'S', scale: '0.9' },
-        { key: 'M', scale: '1' },
+        { key: 'S', name: 'Small', scale: '0.9' },
+        { key: 'M', name: 'Medium', scale: '1' },
       ],
     });
     const bail = await readyMade('bail_part', 'Bail', { mode: 'none' });
@@ -146,7 +146,7 @@ describe('catalog: assemblies', () => {
     const set = await parts(tenant, goodParts(tenant)).expect(200);
     expectDocumented(productResponseSchema, set.body);
     expect((set.body as Product).parts).toEqual([
-      { product: { id: tenant.pendant, name: 'Pendant' }, quantity: 1, size: { named: 'M' } },
+      { product: { id: tenant.pendant, name: 'Pendant' }, quantity: 1, size: { named: 'M', name: 'Medium' } },
       { product: { id: tenant.bail, name: 'Bail' }, quantity: 2, size: null },
     ]);
     expect((await tenant.staff.get(`/catalog/products/${tenant.set}`).expect(200)).body).toEqual(set.body);

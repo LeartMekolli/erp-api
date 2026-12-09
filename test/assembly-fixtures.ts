@@ -44,8 +44,8 @@ export async function pricedAssembly(
         sizing: {
           mode: 'named',
           sizes: [
-            { key: 'S', scale: '0.9' },
-            { key: 'M', scale: '1' },
+            { key: 'S', name: 'Small', scale: '0.9' },
+            { key: 'M', name: 'Medium', scale: '1' },
           ],
         },
       })

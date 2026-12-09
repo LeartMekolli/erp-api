@@ -79,9 +79,9 @@ describe('catalog: categories and products', () => {
     sizing: {
       mode: 'named',
       sizes: [
-        { key: 'S', scale: '0.9' },
-        { key: 'M', scale: '1' },
-        { key: 'L', scale: '1.1' },
+        { key: 'S', name: 'Small', scale: '0.9' },
+        { key: 'M', name: 'Medium', scale: '1' },
+        { key: 'L', name: 'Large', scale: '1.1' },
       ],
     },
   });
@@ -151,7 +151,11 @@ describe('catalog: categories and products', () => {
       { ...customCastPart(categoryId), sizing: { mode: 'range', min: '0', max: '2' } },
       { ...customCastPart(categoryId), sizing: { mode: 'range', min: '1e1', max: '2' } },
       { ...customCastPart(categoryId), sizing: { mode: 'named', sizes: [] } },
-      { ...customCastPart(categoryId), sizing: { mode: 'named', sizes: [{ key: 'S', scale: '1' }, { key: 'S', scale: '2' }] } },
+      { ...customCastPart(categoryId), sizing: { mode: 'named', sizes: [{ key: 'S', name: 'Small', scale: '1' }, { key: 'S', name: 'Big', scale: '2' }] } },
+      // A size without a name, a name over 40 characters, and the same name twice in another case.
+      { ...customCastPart(categoryId), sizing: { mode: 'named', sizes: [{ key: 'S', scale: '1' }] } },
+      { ...customCastPart(categoryId), sizing: { mode: 'named', sizes: [{ key: 'S', name: 'x'.repeat(41), scale: '1' }] } },
+      { ...customCastPart(categoryId), sizing: { mode: 'named', sizes: [{ key: 'S', name: 'Ring 52', scale: '1' }, { key: 'M', name: 'ring 52', scale: '2' }] } },
     ];
     for (const body of bad) {
       const response = await tenant.owner.post('/catalog/products', body);

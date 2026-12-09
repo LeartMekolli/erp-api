@@ -233,7 +233,9 @@ describe('orders: assemblies', () => {
         quote: await tx.quote.findUniqueOrThrow({ where: { id: parts[part.position].quote_id } }),
         product: await tx.product.findUniqueOrThrow({ where: { id: part.product.id }, include: { fileVersion: true } }),
       }));
-      expect(part.size).toEqual((facts.quote.inputs as { size: object | null }).size);
+      // As quoted, a named size with the name the part's sizing gives it (only the pendant has one).
+      const quoted = (facts.quote.inputs as { size: { named?: string } | null }).size;
+      expect(part.size).toEqual(quoted && 'named' in quoted ? { ...quoted, name: 'Medium' } : quoted);
       expect(part.design_file).toEqual({
         file_id: facts.product.fileVersion!.fileId,
         file_version_id: facts.product.fileVersionId,
@@ -259,7 +261,7 @@ describe('orders: assemblies', () => {
         product: { id: tenant.pendant, name: 'Pendant' },
         quantity: 3,
         options: placed.lines[0].parts[0].options,
-        size: { named: 'M' },
+        size: { named: 'M', name: 'Medium' },
         state: 'in_production',
         progress: expect.any(Object),
       },

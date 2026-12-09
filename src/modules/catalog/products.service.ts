@@ -19,7 +19,7 @@ import { PRODUCT_KINDS, partSizeSchema } from './product-response';
 import type { CategoryResponse, ProductResponse } from './product-response';
 import { assertCanRetire, assertNotRetired, includeRetiredQuerySchema, wantsRetired } from './retire';
 import type { PickedItem } from './retire';
-import { sizingSchema } from './scaling';
+import { namedSize, sizingSchema } from './scaling';
 import type { ScalableMeasure, Sizing } from './scaling';
 import { categoryUsage, emptyCategoryUsage } from './usage';
 import type { CategoryUsage } from './usage-response';
@@ -149,7 +149,7 @@ const productInclude = {
   customer: { select: { id: true, name: true } },
   optionGroups: { orderBy: { position: 'asc' } },
   optionValues: { include: { value: { select: { groupId: true } } } },
-  parts: { orderBy: { position: 'asc' }, include: { part: { select: { id: true, name: true } } } },
+  parts: { orderBy: { position: 'asc' }, include: { part: { select: { id: true, name: true, sizing: true } } } },
 } satisfies Prisma.ProductInclude;
 type ProductRow = Prisma.ProductGetPayload<{ include: typeof productInclude }>;
 
@@ -207,7 +207,7 @@ function toProduct(row: ProductRow): ProductResponse {
     parts: row.parts.map((part) => ({
       product: { id: part.part.id, name: part.part.name },
       quantity: part.quantity,
-      size: (part.size as ProductResponse['parts'][number]['size']) ?? null,
+      size: part.size ? namedSize(part.part.sizing as Sizing, part.size as { scale: string } | { named: string }) : null,
     })),
   };
 }

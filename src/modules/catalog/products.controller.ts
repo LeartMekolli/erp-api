@@ -102,7 +102,8 @@ export class ProductsController {
       '`custom`: the customer brings the design file. `ready_made`: the product pins its own measured file through ' +
       '`PUT /catalog/products/{id}/design-file`. `assembly`: made of ready-made parts (`PUT /catalog/products/{id}/parts`), ' +
       'with no design file and `sizing: none`, never a customer\'s own. `sizing` is `none`, a `range` of scale factors (`min` < `max`), or ' +
-      '`named` sizes each with a scale; scales are decimal strings from 0.01 to 100. `material_id` fixes the material; ' +
+      '`named` sizes, each with a `key` (the code orders and checks refer to), a `name` people read (1 to 40 characters, ' +
+      'unique in the product in any case) and a scale; scales are decimal strings from 0.01 to 100. `material_id` fixes the material; ' +
       'without it, an option value selects one. `key` left out is made from the name. A `key` already in use is a 409 ' +
       '`key_taken`; a name another product has in the same scope (the shared catalog, or the same customer), in any ' +
       'case and retired or not, is a 409 `name_taken` with that `product`. A retired category or material is a 409 ' +

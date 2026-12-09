@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import type { Prisma, Quote } from '../../generated/prisma/client';
+import { chosenSizeSchema, namedSize } from '../catalog/scaling';
+import type { Sizing } from '../catalog/scaling';
 import { quoteInputsSchema } from '../pricing/quote-response';
 
 type Tx = Prisma.TransactionClient;
@@ -14,8 +16,8 @@ const keyName = z.strictObject({ key: z.string(), name: z.string() });
 export const linePicksSchema = z.strictObject({
   /** Every option group answered, in the product's order. */
   options: z.array(z.strictObject({ group: keyName, value: keyName })),
-  /** As chosen; a named size has no display name of its own. */
-  size: quoteInputsSchema.shape.size,
+  /** As chosen; a named size with its name as it was when the order was placed. */
+  size: chosenSizeSchema.nullable(),
   design_file: z
     .strictObject({
       file_id: z.uuid(),
@@ -37,7 +39,7 @@ export async function linePicks(tx: Tx, quote: Pick<Quote, 'productId' | 'inputs
   const inputs = quoteInputsSchema.parse(quote.inputs);
   const product = await tx.product.findUniqueOrThrow({
     where: { id: quote.productId },
-    select: { fileVersionId: true, optionGroups: { select: { position: true, group: { select: { key: true } } } } },
+    select: { fileVersionId: true, sizing: true, optionGroups: { select: { position: true, group: { select: { key: true } } } } },
   });
   const groups = await tx.optionGroup.findMany({
     where: { key: { in: Object.keys(inputs.options) } },
@@ -61,7 +63,7 @@ export async function linePicks(tx: Tx, quote: Pick<Quote, 'productId' | 'inputs
     : null;
   return {
     options,
-    size: inputs.size,
+    size: inputs.size ? namedSize(product.sizing as Sizing, inputs.size) : null,
     design_file: version
       ? {
           file_id: version.file.id,

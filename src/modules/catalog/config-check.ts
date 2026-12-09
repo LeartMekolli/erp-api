@@ -175,10 +175,10 @@ export function resolveScale(sizing: Sizing, size: CheckInput['size'], reasons: 
     }
     return size.scale;
   }
-  const keys = sizing.sizes.map((named) => named.key).join(', ');
+  const names = sizing.sizes.map((named) => named.name).join(', ');
   const named = 'named' in size ? sizing.sizes.find((candidate) => candidate.key === size.named) : undefined;
   if (!named) {
-    reasons.push({ code: 'unknown_size', message: `Choose one of the sizes ${keys}` });
+    reasons.push({ code: 'unknown_size', message: `Choose one of the sizes ${names}` });
     return null;
   }
   return new Prisma.Decimal(named.scale);
