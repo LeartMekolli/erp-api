@@ -6,6 +6,7 @@ import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { newId } from '../src/common/ids/uuid';
 import { PrismaService } from '../src/database/prisma.service';
+import { fileMeasureMissingResponseSchema } from '../src/modules/catalog/conflict-response';
 import { portalProductSchema } from '../src/modules/customers/customer-response';
 import { AccessTokenService } from '../src/modules/identity/access-token.service';
 import { IDENTITY_NOTIFIER } from '../src/modules/identity/identity-notifier';
@@ -209,6 +210,16 @@ describe("portal: save a quote as the customer's own product", () => {
 
     const copy = await w.staff.get(`/workflow/products/${saved.id}/workflow`).expect(200);
     expect(copy.body).toEqual({ product_id: saved.id, workflow: { id: own, key: 'own_casting', name: 'Own casting' }, own: true });
+  });
+
+  it('refuses saving a quote whose design file lacks a measure the category now requires', async () => {
+    const w = await workspace();
+    const original = await lunaQuote(w);
+    await w.staff.patch(`/catalog/categories/${w.setup.categoryId}`, { required_measures: ['volume', 'page_count'] }).expect(200);
+
+    const refused = await w.ben.post(portal(w.luna, '/products'), { quote_id: original.id, name: 'Luna Moon Ring' }).expect(409);
+    expectDocumented(fileMeasureMissingResponseSchema, refused.body);
+    expect(refused.body).toMatchObject({ code: 'file_measure_missing', measures: ['page_count'], category: { id: w.setup.categoryId } });
   });
 
   it("keeps the saved product to its customer, and refuses quotes it can't be made from", async () => {

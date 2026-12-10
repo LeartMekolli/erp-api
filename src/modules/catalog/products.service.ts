@@ -399,7 +399,7 @@ export class ProductsService {
         const category = await this.findCategory(tx, patch.category_id);
         // A pinned design file must still have every measure the new category asks for (B1).
         if (current.fileVersionId) {
-          await this.checkVersion(tx, current.fileVersionId, category.requiredMeasures);
+          await this.checkVersion(tx, current.fileVersionId, category);
         }
       }
       await this.checkMaterial(tx, patch.material_id ?? undefined);
@@ -564,10 +564,10 @@ export class ProductsService {
     return this.prisma.inTenant(tenantId, async (tx) => {
       const product = await this.find(tx, id);
       if (product.kind !== 'ready_made') {
-        throw new ConflictException('Only a ready-made product carries its own design file');
+        throw new ConflictException({ code: 'product_not_ready_made', message: 'Only a ready-made product carries its own design file' });
       }
       const category = await this.findCategory(tx, product.categoryId);
-      await this.checkVersion(tx, input.file_version_id, category.requiredMeasures);
+      await this.checkVersion(tx, input.file_version_id, category);
       await this.refuseOthersFile(tx, input.file_version_id, product.customerId, "A customer's design file can only be pinned on that customer's own product");
       const row = await tx.product.update({
         where: { id },
@@ -601,7 +601,7 @@ export class ProductsService {
     if (source.kind !== 'custom' || source.customerId !== null || !versionId) {
       throw new BadRequestException('Only a quote for a shared custom product, made with a design file, can be saved as a product');
     }
-    await this.checkVersion(tx, versionId, source.category.requiredMeasures);
+    await this.checkVersion(tx, versionId, source.category);
 
     const product = await tx.product.create({
       data: {
@@ -755,12 +755,15 @@ export class ProductsService {
   private async refuseOthersFile(tx: Prisma.TransactionClient, versionId: string, productCustomerId: string | null, message: string): Promise<void> {
     const version = await tx.fileVersion.findUnique({ where: { id: versionId }, select: { file: { select: { ownerType: true, ownerId: true } } } });
     if (version?.file.ownerType === 'customer' && version.file.ownerId !== productCustomerId) {
-      throw new ConflictException(message);
+      throw new ConflictException({ code: 'file_other_customer', message });
     }
   }
 
-  /** A design version is usable when it is measured and has every required measure (B1). */
-  private async checkVersion(tx: Prisma.TransactionClient, versionId: string, required: string[]): Promise<void> {
+  /**
+   * A design version is usable when it is measured and has every measure `category` requires (B1): else a 409
+   * `file_not_design`, `file_not_measured` with its `file_status`, or `file_measure_missing` with the missing `measures`.
+   */
+  private async checkVersion(tx: Prisma.TransactionClient, versionId: string, category: Category): Promise<void> {
     const version = await tx.fileVersion.findUnique({
       where: { id: versionId },
       include: { file: { select: { kind: true } }, measures: { select: { type: true } } },
@@ -769,15 +772,25 @@ export class ProductsService {
       throw new NotFoundException('File version not found');
     }
     if (version.file.kind !== 'design') {
-      throw new ConflictException('The file is not a design file');
+      throw new ConflictException({ code: 'file_not_design', message: 'The file is not a design file' });
     }
     if (version.status !== 'measured') {
-      throw new ConflictException(`The file version is ${version.status}, not measured yet`);
+      throw new ConflictException({
+        code: 'file_not_measured',
+        message: `The file version is ${version.status}, not measured yet`,
+        // `status` is the problem's own HTTP status, so the version's goes beside it.
+        file_status: version.status,
+      });
     }
     const present = new Set(version.measures.map((measure) => measure.type));
-    const missing = required.filter((type) => !present.has(type));
+    const missing = (category.requiredMeasures as MeasureType[]).filter((type) => !present.has(type));
     if (missing.length > 0) {
-      throw new ConflictException(`The file version lacks the measures the category requires: ${missing.join(', ')}`);
+      throw new ConflictException({
+        code: 'file_measure_missing',
+        message: `The file version lacks the measures the category requires: ${missing.join(', ')}`,
+        measures: missing,
+        category: { id: category.id, name: category.name },
+      });
     }
   }
 }

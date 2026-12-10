@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { VERSION_STATUSES } from '../files/file-response';
+import { MEASURE_TYPES } from '../files/measurers';
 import { materialResponseSchema } from './material-response';
 import { optionGroupResponseSchema, optionRuleResponseSchema, optionValueResponseSchema } from './option-response';
 import { categoryResponseSchema, productResponseSchema } from './product-response';
@@ -8,7 +10,7 @@ import { catalogRefSchema, materialUsageSchema, optionGroupUsageSchema, optionVa
 /**
  * The Catalog's 409s that carry members beside `code`, for `@ApiDoc` `errors`. Their bodies are built in
  * `names.ts` (`name_taken`), `retire.ts` (`in_use`, `<kind>_retired`), `option-rules.ts` (`rule_exists`, `rule_conflict`,
- * `rule_targets_retired`, a rule's `option_value_retired`), `products.service.ts` (`measure_missing`) and `units.ts` (`unit_in_use`). `key_taken` and `unit_seeded` carry only their code: the plain problem.
+ * `rule_targets_retired`, a rule's `option_value_retired`), `products.service.ts` (`measure_missing`, `file_not_measured`, `file_measure_missing`) and `units.ts` (`unit_in_use`). `key_taken` and `unit_seeded` carry only their code: the plain problem.
  */
 const problem = { type: z.string(), title: z.string(), status: z.literal(409), detail: z.string() };
 
@@ -63,3 +65,22 @@ export const measureMissingResponseSchema = z.strictObject({
 
 /** A unit's factor can't change while anything uses it: `used_by` says what, retired users included. */
 export const unitInUseResponseSchema = z.strictObject({ ...problem, code: z.literal('unit_in_use'), used_by: unitUsageSchema });
+
+/**
+ * A design file a product can't take, built in `products.service.ts` (`checkVersion`, `refuseOthersFile`, `setDesignFile`).
+ * `file_not_design`, `product_not_ready_made` and `file_other_customer` carry only their code: the plain problem.
+ */
+export const fileNotMeasuredResponseSchema = z.strictObject({
+  ...problem,
+  code: z.literal('file_not_measured'),
+  // The version's status; `status` is the problem's HTTP status.
+  file_status: z.enum(VERSION_STATUSES).exclude(['measured']),
+});
+
+/** The file lacks measures its product's category requires: `measures` are the missing ones. */
+export const fileMeasureMissingResponseSchema = z.strictObject({
+  ...problem,
+  code: z.literal('file_measure_missing'),
+  measures: z.array(z.enum(MEASURE_TYPES)),
+  category: z.strictObject({ id: z.uuid(), name: z.string() }),
+});

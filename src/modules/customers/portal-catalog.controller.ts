@@ -5,6 +5,7 @@ import { ApiDoc } from '../../docs/api-doc';
 import { CurrentCustomer } from '../identity/auth-context';
 import type { CustomerAuth } from '../identity/auth-context';
 import { CustomerAccess } from '../identity/route-markers';
+import { fileMeasureMissingResponseSchema } from '../catalog/conflict-response';
 import { portalProductSchema } from './customer-response';
 import type { PortalProduct } from './customer-response';
 import { PortalCatalogService } from './portal-catalog.service';
@@ -38,10 +39,11 @@ export class PortalCatalogController {
     summary: "Save one of the customer's quotes as the customer's own product.",
     description:
       'The product keeps the configuration (options, sizing, the design file), not the price: every new quote ' +
-      "for it uses current prices. Only a quote for a shared custom product, made with a design file, can be saved (400); another customer's quote is a 404.",
+      "for it uses current prices. Only a quote for a shared custom product, made with a design file, can be saved (400); another customer's quote is a 404. " +
+      "A design file that lacks a measure the category has required since the quote is a 409 `file_measure_missing` with the missing `measures` and that `category`.",
     body: saveQuoteSchema,
     response: portalProductSchema,
-    errors: [400, 404, 409],
+    errors: [400, 404, { status: 409, schema: fileMeasureMissingResponseSchema }],
   })
   @CustomerAccess('buyer')
   @Post()
