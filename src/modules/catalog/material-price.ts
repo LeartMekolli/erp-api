@@ -36,6 +36,15 @@ export interface ResolvedPrice {
   stale: boolean;
 }
 
+/** Why a material has no usable price: priced in another currency, a manual price unset, no feed price and no fallback. */
+export const PRICE_MISSING_REASONS = ['currency_mismatch', 'manual_missing', 'feed_missing'] as const;
+export type PriceMissingReason = (typeof PRICE_MISSING_REASONS)[number];
+
+export interface MissingPrice {
+  missing: string;
+  reason: PriceMissingReason;
+}
+
 /**
  * A material's current price per its priced unit (spec C5, B6, B7): the
  * override, else the manual price, else the feed snapshot plus the add-on,
@@ -49,10 +58,10 @@ export function resolveMaterialPrice(input: {
   snapshot: FeedSnapshot | null;
   now: Date;
   staleHours: number;
-}): ResolvedPrice | { missing: string } {
+}): ResolvedPrice | MissingPrice {
   const { material, pricedUnit, tenantCurrency, snapshot } = input;
   if (material.currency !== tenantCurrency) {
-    return { missing: `Material price is in ${material.currency}, the workspace uses ${tenantCurrency}` };
+    return { missing: `Material price is in ${material.currency}, the workspace uses ${tenantCurrency}`, reason: 'currency_mismatch' };
   }
 
   const price = (unitPrice: Prisma.Decimal, source: ResolvedPrice['source'], asOf: Date | null, stale = false) => ({
@@ -70,7 +79,7 @@ export function resolveMaterialPrice(input: {
   if (material.priceSource === 'manual') {
     return material.manualPrice
       ? price(material.manualPrice, 'manual', null)
-      : { missing: 'Material has no manual price' };
+      : { missing: 'Material has no manual price', reason: 'manual_missing' };
   }
   if (snapshot && snapshot.currency === tenantCurrency) {
     // A price per gram, times grams per priced unit, is the price per priced unit.
@@ -81,5 +90,5 @@ export function resolveMaterialPrice(input: {
   }
   return material.fallbackPrice
     ? price(material.fallbackPrice, 'fallback', null)
-    : { missing: 'Material has no feed price and no fallback price' };
+    : { missing: 'Material has no feed price and no fallback price', reason: 'feed_missing' };
 }

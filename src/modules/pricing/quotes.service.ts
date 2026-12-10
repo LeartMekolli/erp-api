@@ -894,11 +894,16 @@ export class QuotesService {
       for (const id of namedMaterials(price.blocks as Block[])) {
         if (materials.has(id)) continue;
         const material = await tx.material.findUnique({ where: { id } });
-        const resolved = material ? await this.materials.priceOf(tx, tenantId, material) : { missing: 'it no longer exists' };
-        if (!material || 'missing' in resolved) {
-          const name = material?.key ?? id;
-          const why = 'missing' in resolved ? resolved.missing : '';
-          reasons.push({ code: 'price_missing', step: stepKeys.get(stepTypeId)!, message: `Material ${name}: ${why}` });
+        const resolved = material ? await this.materials.priceOf(tx, tenantId, material) : null;
+        if (!material || !resolved || 'missing' in resolved) {
+          const why = resolved && 'missing' in resolved ? resolved.missing : 'it no longer exists';
+          reasons.push({
+            code: 'price_missing',
+            step: stepKeys.get(stepTypeId)!,
+            message: `Material ${material?.key ?? id}: ${why}`,
+            material_id: id,
+            ...(resolved && 'missing' in resolved ? { price_reason: resolved.reason } : {}),
+          });
           continue;
         }
         materials.set(id, toPriced(material, resolved));

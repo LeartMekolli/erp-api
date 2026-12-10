@@ -104,10 +104,12 @@ describe('resolveMaterialPrice', () => {
   it('treats a price in another currency as missing', () => {
     expect(resolve({ manual: '5', currency: 'USD' })).toEqual({
       missing: 'Material price is in USD, the workspace uses EUR',
+      reason: 'currency_mismatch',
     });
     // The add-on amount and fallback are in the material's currency too, so a feed price cannot rescue it.
     expect(resolve({ feed: '0.80', fallback: '0.85', currency: 'USD' })).toEqual({
       missing: 'Material price is in USD, the workspace uses EUR',
+      reason: 'currency_mismatch',
     });
   });
 });

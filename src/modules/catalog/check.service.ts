@@ -101,7 +101,10 @@ export class CheckService {
     const material = await this.materials.find(tx, result.materialId);
     const price = await this.materials.priceOf(tx, tenantId, material);
     if ('missing' in price) {
-      return { accepted: false, reasons: [{ code: 'price_missing', message: price.missing }] };
+      return {
+        accepted: false,
+        reasons: [{ code: 'price_missing', message: price.missing, material_id: material.id, price_reason: price.reason }],
+      };
     }
     return {
       accepted: true,

@@ -21,7 +21,7 @@ interface Accepted {
 }
 interface Refused {
   accepted: false;
-  reasons: { code: string; message: string; rule_id?: string }[];
+  reasons: { code: string; message: string; rule_id?: string; group_id?: string; measures?: string[]; file_status?: string }[];
 }
 
 describe('catalog: checking a configuration', () => {
@@ -124,7 +124,7 @@ describe('catalog: checking a configuration', () => {
       .expect(200);
 
     const design = await measuredDesign(prisma, tenant.id, tenant.ownerId);
-    return { silver, brass, ruleId, categoryId, productId, versionId: design.versionId };
+    return { silver, brass, ruleId, categoryId, productId, versionId: design.versionId, materialGroup: material };
   }
 
   const check = (as: Tenant['owner'], productId: string, body: object) => as.post(`/catalog/products/${productId}/check`, body);
@@ -228,8 +228,34 @@ describe('catalog: checking a configuration', () => {
     expectDocumented(checkResponseSchema, missing.body);
     expect(missing.body).toEqual({
       accepted: false,
-      reasons: [expect.objectContaining({ code: 'price_missing', message: expect.stringMatching(/USD/) })],
+      reasons: [{ code: 'price_missing', message: expect.stringMatching(/USD/), material_id: usd.id, price_reason: 'currency_mismatch' }],
     });
+  });
+
+  it('names what each refusal is about: the empty group, the missing measures, the file status', async () => {
+    const tenant = await freshTenant();
+    const setup = await castPartSetup(tenant);
+    const reasonsOf = async (body: object) => {
+      const response = await check(tenant.member, setup.productId, body).expect(200);
+      expectDocumented(checkResponseSchema, response.body);
+      return (response.body as Refused).reasons;
+    };
+
+    // The material group is required and has no default, so no material is chosen either.
+    expect(await reasonsOf({ file_version_id: setup.versionId })).toEqual([
+      { code: 'required_missing', message: expect.any(String), group_id: setup.materialGroup },
+      { code: 'no_material', message: expect.any(String) },
+    ]);
+
+    const noBox = await measuredDesign(prisma, tenant.id, tenant.ownerId, { measures: [['volume', '1000', 'mm3']] });
+    expect(await reasonsOf({ options: { material: 'silver_925' }, file_version_id: noBox.versionId })).toEqual([
+      { code: 'measure_missing', message: expect.any(String), measures: ['bounding_box_x'] },
+    ]);
+
+    const measuring = await measuredDesign(prisma, tenant.id, tenant.ownerId, { status: 'measuring', measures: [] });
+    expect(await reasonsOf({ options: { material: 'silver_925' }, file_version_id: measuring.versionId })).toEqual([
+      { code: 'file_not_measured', message: expect.any(String), file_status: 'measuring' },
+    ]);
   });
 
   it('refuses malformed input with a 400', async () => {

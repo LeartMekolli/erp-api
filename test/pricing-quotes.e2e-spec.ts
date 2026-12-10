@@ -304,7 +304,9 @@ describe('pricing: saved quotes', () => {
       .expect(200);
     await tenant.owner.put(`/pricing/step-types/${engraving}/prices`, { failure_percent: '0', blocks: [{ kind: 'fixed', amount: '4' }] }).expect(200);
     const noPrice = await refused(silverPolished(setup));
-    expect(noPrice.reasons).toEqual([{ code: 'price_missing', step: 'casting', message: expect.stringContaining('wax') }]);
+    expect(noPrice.reasons).toEqual([
+      { code: 'price_missing', step: 'casting', message: expect.stringContaining('wax'), material_id: wax, price_reason: 'currency_mismatch' },
+    ]);
 
     expect(await quoteCount(tenant.id)).toBe(0);
   });

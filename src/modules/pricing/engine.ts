@@ -47,6 +47,8 @@ export interface PricingRefusal {
   /** The step's key, when one step is the cause. */
   step?: string;
   message: string;
+  material_id?: string;
+  measures?: StepRefusal['measures'];
 }
 
 /** Quote prices are stored as Decimal(18, 2): below 10^16. */
@@ -109,7 +111,7 @@ export function priceConfiguration(input: EngineInput): EngineResult {
       materials: input.materials,
     });
     if ('code' in cost) {
-      reasons.push({ code: cost.code, step: step.key, message: `Step ${step.key}: ${cost.message}` });
+      reasons.push({ ...cost, step: step.key, message: `Step ${step.key}: ${cost.message}` });
       continue;
     }
     steps.push({ key: step.key, name: step.name, summaryGroup: step.summaryGroup, cost });

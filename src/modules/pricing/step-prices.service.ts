@@ -157,7 +157,7 @@ export class StepPricesService {
       }
       if (!material.active) problem(path, 'material_retired', 'This material is retired.');
       const pricedUnit = units.find((candidate) => candidate.key === material.pricedUnit);
-      return pricedUnit ? { key: material.key, densityGCm3: material.densityGCm3, pricedUnit } : null;
+      return pricedUnit ? { id: material.id, key: material.key, densityGCm3: material.densityGCm3, pricedUnit } : null;
     };
     const fits = (refusal: StepRefusal | null, materialPath: string, needPath: string) => {
       if (refusal?.code === 'density_missing') {

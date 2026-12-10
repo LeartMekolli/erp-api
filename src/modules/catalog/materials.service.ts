@@ -12,7 +12,7 @@ import { listCursor, listOrderBy, listPage, listPageWhere, nameContains } from '
 import type { ListSort } from './list-query';
 import { assertNameFree, catalogKeyFor, keyTaken } from './names';
 import { resolveMaterialPrice } from './material-price';
-import type { ResolvedPrice } from './material-price';
+import type { MissingPrice, ResolvedPrice } from './material-price';
 import { toCurrentPrice } from './material-response';
 import { assertCanRetire, assertNotRetired, wantsRetired } from './retire';
 import { emptyMaterialUsage, materialUsage } from './usage';
@@ -241,7 +241,7 @@ export class MaterialsService {
     tx: Prisma.TransactionClient,
     tenantId: string,
     material: Material,
-  ): Promise<ResolvedPrice | { missing: string }> {
+  ): Promise<ResolvedPrice | MissingPrice> {
     const tenantCurrency = await this.tenantCurrency(tx, tenantId);
     const snapshot =
       material.priceSource === 'feed' && material.feedMetal
