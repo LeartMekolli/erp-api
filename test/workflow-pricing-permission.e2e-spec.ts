@@ -26,6 +26,7 @@ describe('workflow: pricing changes need pricing.write', () => {
     return {
       post: (path: string, body: object = {}) => http().post(path).set('Authorization', `Bearer ${token}`).send(body),
       put: (path: string, body: object) => http().put(path).set('Authorization', `Bearer ${token}`).send(body),
+      patch: (path: string, body: object) => http().patch(path).set('Authorization', `Bearer ${token}`).send(body),
       get: (path: string) => http().get(path).set('Authorization', `Bearer ${token}`),
       delete: (path: string) => http().delete(path).set('Authorization', `Bearer ${token}`),
     };
@@ -81,7 +82,7 @@ describe('workflow: pricing changes need pricing.write', () => {
       await owner.put(`${workflowPath(workflowId)}/steps`, body).expect(200);
       return workflowId;
     };
-    return { owner, editor, part, steps, workflowPath, version, workflow, ids: { gold, raw, polished }, types };
+    return { tenantId: tenant.id, owner, editor, part, steps, workflowPath, version, workflow, ids: { gold, raw, polished }, types };
   }
 
   const refused = (response: request.Response, steps: string[]) => {
@@ -167,5 +168,39 @@ describe('workflow: pricing changes need pricing.write', () => {
     await t.owner.put(path, { workflow_id: different }).expect(200);
     refused(await t.editor.delete(path), ['casting_tree', 'plating', 'polishing', 'print_pattern']);
     await t.owner.delete(path).expect(204);
+  });
+
+  it('refuses moving a product to a category whose workflow prices it differently', async () => {
+    const t = await freshTenant();
+    const role = id(await t.owner.post('/roles', { name: 'Catalog editor', permissions: ['catalog.read', 'catalog.write'] }).expect(201));
+    const catalogUser = await createTestUser(prisma, t.tenantId, { roles: [] });
+    await t.owner.put(`/users/${catalogUser.id}/roles`, { role_ids: [role] }).expect(200);
+    const catalogEditor = clientFor((await tokens.issueForUser(t.tenantId, catalogUser.id)).accessToken);
+    const category = async (key: string, name: string, workflowId: string) => {
+      const categoryId = id(await t.owner.post('/catalog/categories', { key, name, required_measures: [] }).expect(201));
+      await t.owner.put(`/workflow/categories/${categoryId}/workflow`, { workflow_id: workflowId }).expect(200);
+      return categoryId;
+    };
+    const samePriced = await category('cast_rings_again', 'Cast rings again', await t.workflow('Cast rings again', t.steps()));
+    const pendants = await category(
+      'cast_pendants',
+      'Cast pendants',
+      await t.workflow('Cast pendants', { steps: [{ key: 'casting', name: 'Casting', step_type_id: t.types.casting }] }),
+    );
+    const move = (client: typeof catalogEditor, categoryId: string) =>
+      client.patch(`/catalog/products/${t.part.productId}`, { category_id: categoryId });
+
+    // Priced differently: only with pricing.write, and nothing moves.
+    refused(await move(catalogEditor, pendants), ['casting_tree', 'plating', 'polishing', 'print_pattern']);
+    expect(((await t.owner.get(`/catalog/products/${t.part.productId}`).expect(200)).body as { category_id: string }).category_id).toBe(
+      t.part.categoryId,
+    );
+    // Equal in pricing: allowed.
+    await move(catalogEditor, samePriced).expect(200);
+    await move(t.owner, pendants).expect(200);
+
+    // A product on its own workflow keeps it, so a move changes nothing it is charged.
+    await t.owner.put(`/workflow/products/${t.part.productId}/workflow`, { workflow_id: await t.workflow('Own', t.steps()) }).expect(200);
+    await move(catalogEditor, samePriced).expect(200);
   });
 });

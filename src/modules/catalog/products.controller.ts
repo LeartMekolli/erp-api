@@ -7,6 +7,7 @@ import { ApiDoc } from '../../docs/api-doc';
 import { CurrentTenant, CurrentUser } from '../identity/auth-context';
 import type { TenantAuth } from '../identity/auth-context';
 import { RequirePermission } from '../identity/route-markers';
+import { pricingPermissionRequiredResponseSchema } from '../workflow/workflow-response';
 import {
   categoryInUseResponseSchema,
   categoryNameTakenResponseSchema,
@@ -160,6 +161,9 @@ export class ProductsController {
       'Key and kind stay as created. Moving a ready-made product to a category whose required measures its design ' +
       'file lacks is a 409 `file_measure_missing` with the missing `measures` and that `category`. Changing the ' +
       "customer of a product that carries a customer's own design file is a 409 `file_other_customer`. " +
+      "A product on its category's workflow follows the new category's: when that changes its priced steps, a move " +
+      'also needs `pricing.write`, else a 403 `pricing_permission_required` naming the steps. New `sizing` that no ' +
+      'longer offers the size an active assembly makes the product at is a 409 `in_use` with those `assemblies` in `used_by`. ' +
       'A name another product has in the scope the product ends up in (a rename, a move between the shared catalog ' +
       'and a customer, or both), in any case, is a 409 `name_taken` with that `product`. `active: false` retires the ' +
       'product and `true` brings it back; retiring is a 409 `in_use` with `used_by` while an active assembly has it as a ' +
@@ -170,6 +174,7 @@ export class ProductsController {
     response: productResponseSchema,
     errors: [
       400,
+      { status: 403, schema: pricingPermissionRequiredResponseSchema },
       404,
       { status: 409, schema: productNameTakenResponseSchema },
       { status: 409, schema: productInUseResponseSchema },

@@ -11,6 +11,7 @@ import { MEASURE_TYPES } from '../files/measurers';
 import type { MeasureType } from '../files/measurers';
 import { AuditService } from '../audit/audit.service';
 import type { TenantAuth } from '../identity/auth-context';
+import { lockWorkflows, requirePricingWrite, runnableSteps } from '../workflow/pricing-guard';
 import { resolveScale } from './config-check';
 import type { Refusal } from './config-check';
 import { listCursor, listOrderBy, listPage, listPageWhere, nameContains, searchAndSortQuerySchema } from './list-query';
@@ -401,6 +402,10 @@ export class ProductsService {
         if (current.fileVersionId) {
           await this.checkVersion(tx, current.fileVersionId, category);
         }
+        await this.requirePricingForMove(tx, auth, id, current.categoryId, patch.category_id);
+      }
+      if (patch.sizing && current.kind === 'ready_made') {
+        await this.refuseStrandedParts(tx, id, patch.sizing);
       }
       await this.checkMaterial(tx, patch.material_id ?? undefined);
       await this.checkCustomer(tx, patch.customer_id ?? undefined);
@@ -515,6 +520,10 @@ export class ProductsService {
       // Two replacements at once would both delete, then collide on insert; the second waits here instead.
       await tx.$queryRaw`SELECT id FROM product WHERE id = ${id}::uuid FOR UPDATE`;
       const ids = input.parts.map((part) => part.product_id);
+      // Each part's sizing is checked below: held so a sizing change can't slip between (`refuseStrandedParts`).
+      for (const partId of [...new Set(ids)].sort()) {
+        await tx.$queryRaw`SELECT id FROM product WHERE id = ${partId}::uuid FOR SHARE`;
+      }
       // Row-level security hides other tenants' products, so a foreign id is simply not found.
       const found = new Map((await tx.product.findMany({ where: { id: { in: ids } } })).map((row) => [row.id, row]));
       for (const [index, part] of input.parts.entries()) {
@@ -705,6 +714,58 @@ export class ProductsService {
       throw new NotFoundException('Product not found');
     }
     return row;
+  }
+
+  /**
+   * A product on its category's workflow follows the new category's, so a move can change its priced
+   * steps and what customers are charged: a 403 `pricing_permission_required` without `pricing.write`,
+   * as for a workflow assignment. Locks like one (`workflows.service.ts` `lockProduct`): the product,
+   * then both categories in id order, then the workflows compared.
+   */
+  private async requirePricingForMove(tx: Prisma.TransactionClient, auth: TenantAuth, id: string, fromId: string, toId: string): Promise<void> {
+    await tx.$queryRaw`SELECT id FROM product WHERE id = ${id}::uuid FOR UPDATE`;
+    for (const categoryId of [fromId, toId].sort()) {
+      await tx.$queryRaw`SELECT id FROM category WHERE id = ${categoryId}::uuid FOR SHARE`;
+    }
+    const product = await tx.product.findUniqueOrThrow({ where: { id }, select: { workflowId: true } });
+    if (product.workflowId !== null) {
+      return;
+    }
+    const categories = await tx.category.findMany({ where: { id: { in: [fromId, toId] } }, select: { id: true, workflowId: true } });
+    const workflowOf = (categoryId: string) => categories.find((category) => category.id === categoryId)?.workflowId ?? null;
+    await lockWorkflows(tx, [workflowOf(fromId), workflowOf(toId)]);
+    requirePricingWrite(auth, await runnableSteps(tx, workflowOf(fromId)), await runnableSteps(tx, workflowOf(toId)));
+  }
+
+  /**
+   * New sizing must still offer the size each active assembly makes this product at (`setParts`), else
+   * the assembly reads one size and its checks refuse it: a 409 `in_use` naming those assemblies.
+   */
+  private async refuseStrandedParts(tx: Prisma.TransactionClient, id: string, sizing: Sizing): Promise<void> {
+    // Held so an assembly can't take this product at a size it is losing meanwhile: `setParts` shares the lock.
+    await tx.$queryRaw`SELECT id FROM product WHERE id = ${id}::uuid FOR UPDATE`;
+    const parts = await tx.assemblyPart.findMany({
+      where: { partId: id, assembly: { active: true } },
+      select: { size: true, assembly: { select: { id: true, name: true, active: true } } },
+      orderBy: { assemblyId: 'asc' },
+    });
+    const stranded = new Map<string, { id: string; name: string; active: boolean }>();
+    for (const part of parts) {
+      const stored = part.size as { scale: string } | { named: string } | null;
+      const size = stored && ('scale' in stored ? { scale: new Prisma.Decimal(stored.scale) } : stored);
+      const reasons: Refusal[] = [];
+      resolveScale(sizing, size ?? undefined, reasons);
+      if (reasons.length > 0) {
+        stranded.set(part.assembly.id, part.assembly);
+      }
+    }
+    if (stranded.size > 0) {
+      throw new ConflictException({
+        code: 'in_use',
+        message: "Active assemblies use this product at a size the new sizing doesn't offer",
+        used_by: { assemblies: [...stranded.values()] },
+      });
+    }
   }
 
   /** The category's active ready-made products whose pinned design file lacks any of `measures`: a 409 `measure_missing`. */

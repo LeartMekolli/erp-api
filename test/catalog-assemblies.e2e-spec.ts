@@ -5,6 +5,7 @@ import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { newId } from '../src/common/ids/uuid';
 import { PrismaService } from '../src/database/prisma.service';
+import { productInUseResponseSchema } from '../src/modules/catalog/conflict-response';
 import { productResponseSchema } from '../src/modules/catalog/product-response';
 import { AccessTokenService } from '../src/modules/identity/access-token.service';
 import { measuredDesign } from './catalog-fixtures';
@@ -32,6 +33,7 @@ describe('catalog: assemblies', () => {
   const as = (token: string) => ({
     post: (path: string, body: object = {}) => http().post(path).set('Authorization', `Bearer ${token}`).send(body),
     put: (path: string, body: object) => http().put(path).set('Authorization', `Bearer ${token}`).send(body),
+    patch: (path: string, body: object) => http().patch(path).set('Authorization', `Bearer ${token}`).send(body),
     get: (path: string) => http().get(path).set('Authorization', `Bearer ${token}`),
   });
   const id = (response: request.Response) => (response.body as { id: string }).id;
@@ -205,5 +207,28 @@ describe('catalog: assemblies', () => {
     expect(checked.body).toMatchObject({ accepted: true, scale: '1', measures: [], material: { key: 'silver_925' } });
     const design = (await measuredDesign(prisma, tenant.id, tenant.ownerId)).versionId;
     await tenant.staff.post(`/catalog/products/${tenant.set}/check`, { options: { material: 'silver_925' }, file_version_id: design }).expect(400);
+  });
+
+  it('refuses new sizing that drops the size an active assembly makes a part at', async () => {
+    const tenant = await freshTenant();
+    await parts(tenant, goodParts(tenant)).expect(200);
+    const sizing = (productId: string, body: object) => tenant.staff.patch(`/catalog/products/${productId}`, { sizing: body });
+    const stranded = (response: request.Response) => {
+      expectDocumented(productInUseResponseSchema, response.body);
+      expect(response.body).toMatchObject({ code: 'in_use', used_by: { assemblies: [{ id: tenant.set, name: 'Pendant set', active: true }] } });
+    };
+
+    // Without M, the set's pendant would read a size it can't be made at; the bail, made as it is, needs 1 in its range.
+    stranded(await sizing(tenant.pendant, { mode: 'named', sizes: [{ key: 'S', name: 'Small', scale: '0.9' }] }).expect(409));
+    stranded(await sizing(tenant.bail, { mode: 'range', min: '0.5', max: '0.8' }).expect(409));
+    expect(((await tenant.staff.get(`/catalog/products/${tenant.set}`).expect(200)).body as Product).parts[0].size).toEqual({ named: 'M', name: 'Medium' });
+
+    // Sizing that still offers them is fine: a new size, a range around 1.
+    await sizing(tenant.pendant, { mode: 'named', sizes: [{ key: 'M', name: 'Medium', scale: '1' }, { key: 'L', name: 'Large', scale: '1.2' }] }).expect(200);
+    await sizing(tenant.bail, { mode: 'range', min: '0.5', max: '2' }).expect(200);
+
+    // A retired assembly doesn't hold its parts' sizing.
+    await tenant.staff.patch(`/catalog/products/${tenant.set}`, { active: false }).expect(200);
+    await sizing(tenant.pendant, { mode: 'named', sizes: [{ key: 'S', name: 'Small', scale: '0.9' }] }).expect(200);
   });
 });
