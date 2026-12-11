@@ -8,11 +8,13 @@ import { ArticlesService } from '../modules/ai/knowledge/articles.service';
 import { KnowledgeModule } from '../modules/ai/knowledge/knowledge.module';
 import { AuditModule } from '../modules/audit/audit.module';
 import { ClaimsModule } from '../modules/claims/claims.module';
+import { InvitationAcceptService } from '../modules/auth/invitation-accept.service';
 import { ClaimsService } from '../modules/claims/claims.service';
 import { CourierAccountService } from '../modules/couriers/courier-account.service';
 import { IdempotencyModule } from '../modules/idempotency/idempotency.module';
 import { CommentsService } from '../modules/orders/comments.service';
 import { OrderStatesService } from '../modules/orders/order-states.service';
+import { NotificationsModule } from '../modules/notifications/notifications.module';
 import { OrdersService } from '../modules/orders/orders.service';
 import { JobsService } from '../modules/partners/jobs.service';
 import { InvoicesService } from '../modules/payments/invoices.service';
@@ -45,6 +47,7 @@ import { seedPlans } from './seed-plans';
 import { seedPricing } from './seed-pricing';
 import { seedProduction } from './seed-production';
 import { seedStaff } from './seed-staff';
+import { describeAccounts, seedDemoOwner, seedGuard } from './seed-settings';
 import { seedWorkflows } from './seed-workflows';
 
 const SEED_ADMIN = { email: 'admin@example.test', name: 'Platform Admin' };
@@ -76,11 +79,23 @@ const SEED_TENANTS: CreateTenantInput[] = [
  * is provided on its own: the AI module would bring the AI and image providers the seed never calls. So
  * is the courier account service, which only seals and stores the demo's key. The demo orders use the
  * Orders, Pricing, Partners, Workflow and Payments services, which Payments' imports already load, and
- * Claims for the delivered order's remake.
+ * Claims for the delivered order's remake. The demo owner is created signed in, by accepting its own
+ * invitation, so the seed also carries the invitation accept service and the notifications it raises.
  */
 @Module({
-  imports: [CliModule, LoggingModule, ReportingModule, StorageModule, IdempotencyModule, PaymentsModule, KnowledgeModule, AuditModule, ClaimsModule],
-  providers: [BrandProfileService, CourierAccountService],
+  imports: [
+    CliModule,
+    LoggingModule,
+    ReportingModule,
+    StorageModule,
+    IdempotencyModule,
+    PaymentsModule,
+    KnowledgeModule,
+    AuditModule,
+    ClaimsModule,
+    NotificationsModule,
+  ],
+  providers: [BrandProfileService, CourierAccountService, InvitationAcceptService],
 })
 class SeedModule {}
 
@@ -94,26 +109,40 @@ class SeedModule {}
  * demo orders in every state the Orders screen shows (`seed-demo-orders.ts`), a year of finished orders
  * behind them with the on-time target (`seed-history.ts`), its plans, packs
  * and campaign (`seed-plans.ts`) and its AI limit, knowledge articles, AI plan switches and a brand
- * profile (`seed-ai.ts`). The admin's, the
- * customer people's, the partner owners' and the floor member's generated passwords are printed here, once. The owners'
+ * profile (`seed-ai.ts`). Refuses production unless `ALLOW_DEMO_SEED=true` (`seedGuard`). With
+ * `DEMO_PASSWORD` set, every demo account shares it (the admin, the demo owner, the staff, customer and
+ * partner people and the accountant) and no password is printed; the demo owner is created already
+ * accepted (`seedDemoOwner`), so nobody is emailed for it. Without it, each account gets a generated password,
+ * printed here once. The other owners'
  * invitations are emailed: queued here, sent by the worker, readable in
  * Mailpit locally.
  */
 void runCli(async (app) => {
-  if (app.get(ConfigService).get('NODE_ENV') === 'production') {
-    throw new Error('Seeding is for development and test databases only.');
-  }
+  const config = app.get(ConfigService);
+  seedGuard({ NODE_ENV: config.get('NODE_ENV'), ALLOW_DEMO_SEED: config.get('ALLOW_DEMO_SEED') });
+  // One password for every demo account when set; otherwise each account gets a generated one, printed once.
+  const demoPassword = config.get('DEMO_PASSWORD');
 
-  const admin = await createPlatformAdmin(app.get(PrismaService), SEED_ADMIN);
+  const admin = await createPlatformAdmin(app.get(PrismaService), { ...SEED_ADMIN, password: demoPassword });
   process.stdout.write(
     admin
-      ? `created platform admin ${admin.email} with password ${admin.password}\n`
+      ? `created platform admin ${admin.email}${demoPassword === undefined ? ` with password ${admin.password}` : ', signing in with DEMO_PASSWORD'}\n`
       : `platform admin ${SEED_ADMIN.email} already exists\n`,
   );
 
   const tenants = app.get(TenantService);
   for (const seed of SEED_TENANTS) {
     try {
+      if (seed.slug === 'demo' && demoPassword !== undefined) {
+        // The demo's owner signs in with DEMO_PASSWORD at once, so nobody is emailed.
+        const owner = await seedDemoOwner({ tenants, invitations: app.get(InvitationAcceptService) }, seed, demoPassword);
+        process.stdout.write(
+          owner === 'created'
+            ? `created tenant ${seed.slug} with its owner ${seed.ownerEmail}, signing in with DEMO_PASSWORD\n`
+            : `tenant ${seed.slug} already exists; its owner was not created\n`,
+        );
+        continue;
+      }
       await tenants.provision(seed, { type: 'system' });
       process.stdout.write(
         `created tenant ${seed.slug}, invitation emailed to ${seed.ownerEmail}` +
@@ -131,7 +160,8 @@ void runCli(async (app) => {
   const prisma = app.get(PrismaService);
   const demo = await prisma.tenant.findUniqueOrThrow({ where: { slug: 'demo' }, select: { id: true } });
   // The placeholder design of the demo's ready-made parts is a file, so it has an uploader: a staff user
-  // that can't sign in (its password hash matches nothing), since the owner only exists once invited.
+  // that can't sign in (its password hash matches nothing). The owner may not exist yet (it is created by
+  // invitation unless DEMO_PASSWORD is set), so the file is not attributed to it.
   const uploaderEmail = 'catalog@demo.example.test';
   const uploader = await prisma.inTenant(demo.id, async (tx) => {
     const found = await tx.user.findFirst({ where: { email: uploaderEmail } });
@@ -159,27 +189,31 @@ void runCli(async (app) => {
   );
 
   // The catalog user moves the demo orders through the in-house Final QC, so it holds that skill.
-  const staff = await seedStaff(prisma, demo.id, { actingUserId: uploader.id });
+  const staff = await seedStaff(prisma, demo.id, { actingUserId: uploader.id, password: demoPassword });
   process.stdout.write(
     `staff for demo: ${staff.counts.skills ? 'gave the catalog user Final QC, ' : ''}created ${staff.counts.members} floor members, ${staff.counts.people} people, ${staff.counts.roles} roles, ${staff.counts.invitations} invitations` +
-      (staff.password ? ` with password ${staff.password} (for ${staff.created.join(', ')})` : '') +
+      describeAccounts(staff.created, staff.password, demoPassword, 'for ') +
       '\n',
   );
 
-  const customers = await seedCustomers(prisma, demo.id);
+  const customers = await seedCustomers(prisma, demo.id, { password: demoPassword });
   process.stdout.write(
     `customers for demo: created ${customers.counts.customers} customers, ${customers.counts.people} people` +
-      (customers.password ? ` with password ${customers.password} (anna@luna.example.test, ben@luna.example.test, mira@mira.example.test)` : '') +
+      describeAccounts(['anna@luna.example.test', 'ben@luna.example.test', 'mira@mira.example.test'], customers.password, demoPassword) +
       '\n',
   );
   if (await seedPrivateProduct(prisma, demo.id)) {
     process.stdout.write('catalog for demo: created a private product for Luna Jewels, on its own workflow\n');
   }
 
-  const partners = await seedPartners(prisma, demo.id);
+  const partners = await seedPartners(prisma, demo.id, { password: demoPassword });
   process.stdout.write(
     `partners for demo: created ${partners.counts.partners} partners, ${partners.counts.people} people` +
-      (partners.password ? ` with password ${partners.password} (owner@northcast.example.test, owner@layerline.example.test, owner@emberline.example.test)` : '') +
+      describeAccounts(
+        ['owner@northcast.example.test', 'owner@layerline.example.test', 'owner@emberline.example.test'],
+        partners.password,
+        demoPassword,
+      ) +
       '\n',
   );
 
@@ -191,11 +225,11 @@ void runCli(async (app) => {
       '\n',
   );
 
-  const claims = await seedClaims(prisma, demo.id);
+  const claims = await seedClaims(prisma, demo.id, { password: demoPassword });
   process.stdout.write(
     `claims for demo: ${claims.counts.claims ? 'set the claim window and reasons, ' : ''}` +
       `created ${claims.counts.accountants} accountants` +
-      (claims.password ? ` with password ${claims.password} (accountant@demo.example.test)` : '') +
+      describeAccounts(['accountant@demo.example.test'], claims.password, demoPassword) +
       (claims.counts.schedules ? ", turned on the accountant's monthly files" : '') +
       '\n',
   );
@@ -208,7 +242,6 @@ void runCli(async (app) => {
       '\n',
   );
 
-  const config = app.get(ConfigService);
   const secretKey = config.get('DEMO_STRIPE_SECRET_KEY');
   const keys = secretKey
     ? {

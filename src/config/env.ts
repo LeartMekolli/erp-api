@@ -1,8 +1,9 @@
 import { z } from 'zod';
 import { AI_MODELS } from '../modules/ai/ai-models';
 import { IMAGE_MODELS } from '../modules/ai/extra-costs';
+import { emailSchema } from '../modules/identity/email';
 
-function splitOrigins(value: string): string[] {
+function splitList(value: string): string[] {
   return value
     .split(',')
     .map((entry) => entry.trim())
@@ -31,10 +32,10 @@ const envSchema = z
     CORS_ORIGINS: z
       .string()
       .default('')
-      .refine((value) => splitOrigins(value).every(isExactOrigin), {
+      .refine((value) => splitList(value).every(isExactOrigin), {
         message: 'must be exact origins such as https://app.example.com (no *, no path, no trailing slash)',
       })
-      .transform(splitOrigins),
+      .transform(splitList),
     // Also run the job consumers and scheduled jobs in the process that serves
     // HTTP. For hosts with no background workers (staging on Render's free
     // tier); elsewhere run `node dist/worker` separately.
@@ -116,6 +117,39 @@ const envSchema = z
     DEMO_STRIPE_PUBLISHABLE_KEY: z.string().startsWith('pk_test_').optional(),
     DEMO_STRIPE_WEBHOOK_SECRET: z.string().startsWith('whsec_').optional(),
     DEMO_STRIPE_CONNECT_WEBHOOK_SECRET: z.string().startsWith('whsec_').optional(),
+    // The password of every demo account the seed creates. Required with ALLOW_DEMO_SEED=true. Never logged.
+    DEMO_PASSWORD: z.string().min(12).optional(),
+    // Lets the seed run with NODE_ENV=production, for a staging database that is meant to hold a demo.
+    ALLOW_DEMO_SEED: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((value) => value === 'true'),
+    // The only addresses mail may go to, comma separated. Unset or empty means no limit; staging sets it
+    // so a demo never mails a real person.
+    MAIL_ALLOWED_RECIPIENTS: z
+      .string()
+      .optional()
+      .transform((value, ctx): string[] | null => {
+        if (value === undefined || value.trim() === '') {
+          return null;
+        }
+        const entries = splitList(value);
+        // Set but listing nothing (",") must not silently mean "no limit".
+        if (entries.length === 0) {
+          ctx.addIssue({ code: 'custom', message: 'must list at least one address' });
+          return z.NEVER;
+        }
+        const addresses: string[] = [];
+        for (const entry of entries) {
+          const parsed = emailSchema.safeParse(entry);
+          if (!parsed.success) {
+            ctx.addIssue({ code: 'custom', message: `must be email addresses separated by commas (got "${entry}")` });
+            return z.NEVER;
+          }
+          addresses.push(parsed.data);
+        }
+        return addresses;
+      }),
     // The staff AI's model (AI spec). `fake` answers what a test scripted; no test calls Anthropic.
     AI_PROVIDER: z.enum(['fake', 'claude']).default('fake'),
     // Required with claude. Never logged.
@@ -169,6 +203,9 @@ const envSchema = z
       for (const key of demoKeys.filter((one) => env[one] === undefined)) {
         ctx.addIssue({ code: 'custom', path: [key], message: 'is required with the other DEMO_STRIPE_* keys' });
       }
+    }
+    if (env.ALLOW_DEMO_SEED && !env.DEMO_PASSWORD) {
+      ctx.addIssue({ code: 'custom', path: ['DEMO_PASSWORD'], message: 'is required with ALLOW_DEMO_SEED=true' });
     }
     // One leaked secret must not compromise both cursors and access tokens.
     if (env.JWT_SECRET === env.APP_SECRET) {
