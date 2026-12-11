@@ -287,4 +287,15 @@ describe('catalog: checking a configuration', () => {
     await check(b.owner, setupA.productId, { options: { material: 'silver_925' } }).expect(404);
     await check(a.owner, setupA.productId, { options: { material: 'silver_925' }, file_version_id: versionB.versionId }).expect(404);
   });
+
+  it("keeps a customer's model out of reach, as the price preview does", async () => {
+    const tenant = await freshTenant();
+    const setup = await castPartSetup(tenant);
+    const luna = ((await tenant.owner.post('/customers', { name: 'Luna Jewels' }).expect(201)).body as { id: string }).id;
+    const lunasFile = await measuredDesign(prisma, tenant.id, tenant.ownerId, { customerId: luna });
+
+    const body = { options: { material: 'silver_925' }, file_version_id: lunasFile.versionId };
+    await check(tenant.member, setup.productId, body).expect(404);
+    await check(tenant.owner, setup.productId, body).expect(404);
+  });
 });
