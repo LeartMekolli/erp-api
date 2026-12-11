@@ -1,6 +1,8 @@
+import { Logger } from '@nestjs/common';
 import { createTransport } from 'nodemailer';
 import type { Transporter } from 'nodemailer';
 import { ConfigService } from '../../config/config.service';
+import { normalizeEmail } from '../identity/email';
 
 export const MAILER = Symbol('MAILER');
 
@@ -24,12 +26,21 @@ export interface Mailer {
  */
 export class SmtpMailer implements Mailer {
   private readonly transport: Transporter;
+  private readonly allowedRecipients: string[] | null;
+  private readonly logger = new Logger('SmtpMailer');
 
   constructor(config: ConfigService) {
     this.transport = createTransport(config.get('SMTP_URL'));
+    this.allowedRecipients = config.get('MAIL_ALLOWED_RECIPIENTS');
   }
 
   async send(message: MailMessage): Promise<{ providerId: string }> {
+    // A dropped mail still returns a providerId, so EmailHandler records it as sent and never retries.
+    // The address stays out of the log; the delivery log already holds it.
+    if (this.allowedRecipients && !this.allowedRecipients.includes(normalizeEmail(message.to))) {
+      this.logger.log('Email dropped: recipient not in MAIL_ALLOWED_RECIPIENTS');
+      return { providerId: 'dropped:not-allowed' };
+    }
     const info = (await this.transport.sendMail(message)) as { messageId: string };
     return { providerId: info.messageId };
   }
