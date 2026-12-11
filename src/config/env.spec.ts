@@ -195,6 +195,46 @@ describe('loadEnv', () => {
     expect(() => loadEnv({ ...valid, API_DOCS: value })).toThrow(/API_DOCS/);
   });
 
+  it('rejects a DEMO_PASSWORD shorter than 12 characters', () => {
+    expect(() => loadEnv({ ...valid, DEMO_PASSWORD: 'short' })).toThrow(/DEMO_PASSWORD/);
+    expect(loadEnv({ ...valid, DEMO_PASSWORD: 'x'.repeat(12) }).DEMO_PASSWORD).toBe('x'.repeat(12));
+  });
+
+  it('requires DEMO_PASSWORD with ALLOW_DEMO_SEED=true', () => {
+    expect(() => loadEnv({ ...valid, ALLOW_DEMO_SEED: 'true' })).toThrow(
+      /DEMO_PASSWORD: is required with ALLOW_DEMO_SEED=true/,
+    );
+    expect(loadEnv({ ...valid, ALLOW_DEMO_SEED: 'true', DEMO_PASSWORD: 'x'.repeat(12) }).ALLOW_DEMO_SEED).toBe(true);
+  });
+
+  it('defaults ALLOW_DEMO_SEED to false', () => {
+    expect(loadEnv({ ...valid }).ALLOW_DEMO_SEED).toBe(false);
+  });
+
+  it('parses MAIL_ALLOWED_RECIPIENTS into trimmed, lowercased addresses', () => {
+    const env = loadEnv({ ...valid, MAIL_ALLOWED_RECIPIENTS: ' Me@Example.com , ops@example.com' });
+
+    expect(env.MAIL_ALLOWED_RECIPIENTS).toEqual(['me@example.com', 'ops@example.com']);
+  });
+
+  it('gives MAIL_ALLOWED_RECIPIENTS null when unset or empty', () => {
+    expect(loadEnv({ ...valid }).MAIL_ALLOWED_RECIPIENTS).toBeNull();
+    expect(loadEnv({ ...valid, MAIL_ALLOWED_RECIPIENTS: '' }).MAIL_ALLOWED_RECIPIENTS).toBeNull();
+  });
+
+  it('gives MAIL_ALLOWED_RECIPIENTS null when it is only whitespace', () => {
+    expect(loadEnv({ ...valid, MAIL_ALLOWED_RECIPIENTS: '  ' }).MAIL_ALLOWED_RECIPIENTS).toBeNull();
+  });
+
+  it('rejects a MAIL_ALLOWED_RECIPIENTS that is set but lists no address', () => {
+    expect(() => loadEnv({ ...valid, MAIL_ALLOWED_RECIPIENTS: ',' })).toThrow(/MAIL_ALLOWED_RECIPIENTS.*at least one/);
+    expect(() => loadEnv({ ...valid, MAIL_ALLOWED_RECIPIENTS: ' , ' })).toThrow(/MAIL_ALLOWED_RECIPIENTS/);
+  });
+
+  it('rejects a MAIL_ALLOWED_RECIPIENTS entry that is not an email address', () => {
+    expect(() => loadEnv({ ...valid, MAIL_ALLOWED_RECIPIENTS: 'not-an-email' })).toThrow(/MAIL_ALLOWED_RECIPIENTS/);
+  });
+
   it('rejects a non-numeric PORT', () => {
     expect(() => loadEnv({ ...valid, PORT: 'abc' })).toThrow(/PORT/);
   });

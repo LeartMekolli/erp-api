@@ -1,0 +1,85 @@
+name: seed-staging
+
+# Wipes staging's database and fills it with the demo. Run by hand from the
+# Actions tab; nothing triggers it. Never run it against a database that holds
+# anything worth keeping.
+on: workflow_dispatch
+
+jobs:
+  seed-staging:
+    # A manual run can pick any branch; only master's migrations may reach staging.
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    environment: staging
+    # One at a time, never cancelled halfway, and not alongside a migration.
+    concurrency:
+      group: migrate-staging
+      cancel-in-progress: false
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+      # prisma.config.ts requires the migrate URL to be set; generate never connects.
+      - run: npx prisma generate
+        env:
+          DATABASE_MIGRATE_URL: postgresql://build@localhost/build
+      - run: npm run build
+
+      # `migrate reset` drops and recreates the public schema as the migrate
+      # role, then applies every migration. Nothing outside the migrations is
+      # needed afterwards: app_grants (20261016000000) grants the schema, tables
+      # and sequences to erp_app again and sets its default privileges, and
+      # row_level_security (20261016120000) turns RLS back on with its policies.
+      # GRANT CONNECT ON DATABASE is on the database, not in public, so a reset
+      # leaves it alone. Prisma 7.10 has no --skip-seed and does not seed on
+      # reset; the seed is the next step. On Neon the migrate role must own
+      # public (see the README), and the URL is the direct host, not `-pooler`.
+      - name: Wipe and migrate staging
+        env:
+          DATABASE_MIGRATE_URL: ${{ secrets.STAGING_DATABASE_MIGRATE_URL }}
+        run: |
+          test -n "$DATABASE_MIGRATE_URL" || { echo 'STAGING_DATABASE_MIGRATE_URL is not set in the staging environment'; exit 1; }
+          npx prisma migrate reset --force
+
+      # A secret that is not set reaches the step as an empty string, which the
+      # environment schema rejects where it would accept an unset variable. The
+      # optional ones, and those with a default, are unset when empty.
+      - name: Seed the demo
+        env:
+          NODE_ENV: production
+          ALLOW_DEMO_SEED: 'true'
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          REDIS_URL: ${{ secrets.REDIS_URL }}
+          APP_SECRET: ${{ secrets.APP_SECRET }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          QUEUE_PREFIX: ${{ secrets.QUEUE_PREFIX }}
+          SMTP_URL: ${{ secrets.SMTP_URL }}
+          MAIL_FROM: ${{ secrets.MAIL_FROM }}
+          MAIL_ALLOWED_RECIPIENTS: ${{ secrets.MAIL_ALLOWED_RECIPIENTS }}
+          WEB_URL_TEMPLATE: ${{ secrets.WEB_URL_TEMPLATE }}
+          API_PUBLIC_URL: ${{ secrets.API_PUBLIC_URL }}
+          S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
+          S3_REGION: ${{ secrets.S3_REGION }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          S3_FORCE_PATH_STYLE: ${{ secrets.S3_FORCE_PATH_STYLE }}
+          PAYMENT_PROVIDER: ${{ secrets.PAYMENT_PROVIDER }}
+          DEMO_PASSWORD: ${{ secrets.DEMO_PASSWORD }}
+          DEMO_STRIPE_SECRET_KEY: ${{ secrets.DEMO_STRIPE_SECRET_KEY }}
+          DEMO_STRIPE_PUBLISHABLE_KEY: ${{ secrets.DEMO_STRIPE_PUBLISHABLE_KEY }}
+          DEMO_STRIPE_WEBHOOK_SECRET: ${{ secrets.DEMO_STRIPE_WEBHOOK_SECRET }}
+          DEMO_STRIPE_CONNECT_WEBHOOK_SECRET: ${{ secrets.DEMO_STRIPE_CONNECT_WEBHOOK_SECRET }}
+        run: |
+          test -n "$DEMO_PASSWORD" || { echo 'DEMO_PASSWORD is not set in the staging environment'; exit 1; }
+          test -n "$MAIL_ALLOWED_RECIPIENTS" || { echo 'MAIL_ALLOWED_RECIPIENTS is not set in the staging environment'; exit 1; }
+          for name in QUEUE_PREFIX S3_REGION S3_FORCE_PATH_STYLE PAYMENT_PROVIDER DEMO_STRIPE_SECRET_KEY DEMO_STRIPE_PUBLISHABLE_KEY DEMO_STRIPE_WEBHOOK_SECRET DEMO_STRIPE_CONNECT_WEBHOOK_SECRET; do
+            [ -n "${!name}" ] || unset "$name"
+          done
+          node dist/cli/seed.js

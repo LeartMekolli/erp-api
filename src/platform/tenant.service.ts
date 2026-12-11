@@ -59,11 +59,16 @@ export class TenantService {
    * Throws a ZodError for invalid input and a ConflictException for a taken
    * slug; the unique constraint decides the conflict, so concurrent creates
    * cannot both succeed.
+   *
+   * With `notifyOwner: false` nothing is emailed and the invitation's raw token is returned as
+   * `ownerToken`, for a caller (the demo seed) that accepts it at once. Everything else stays the same.
    */
   async provision(
     input: CreateTenantInput,
     actor: AuditInput['actor'],
-  ): Promise<{ id: string; slug: string; invitationId: string }> {
+    options: { notifyOwner?: boolean } = {},
+  ): Promise<{ id: string; slug: string; invitationId: string; ownerToken?: string }> {
+    const notifyOwner = options.notifyOwner ?? true;
     const tenant = createTenantSchema.parse(input);
     const id = newId();
 
@@ -96,6 +101,10 @@ export class TenantService {
         throw new ConflictException(`Slug ${tenant.slug} is taken`);
       }
       throw error;
+    }
+
+    if (!notifyOwner) {
+      return { id, slug: tenant.slug, invitationId: invitation.invitationId, ownerToken: invitation.token };
     }
 
     await this.notifier.invitationCreated({
