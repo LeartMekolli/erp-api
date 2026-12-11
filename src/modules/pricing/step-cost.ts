@@ -17,19 +17,23 @@ const PIECE = SEEDED_UNITS.find((unit) => unit.key === 'piece')!;
 
 /** What a step needs to know about a material: the configuration's, or one named on the step. */
 export interface MaterialFacts {
+  id: string;
   key: string;
   densityGCm3: Prisma.Decimal | null;
   pricedUnit: UnitDef;
 }
 
 export interface PricedMaterial extends MaterialFacts {
-  id: string;
   price: ResolvedPrice;
 }
 
 export interface StepRefusal {
   code: 'measure_missing' | 'density_missing' | 'unit_mismatch';
   message: string;
+  /** The material that can't be charged, for `density_missing` and `unit_mismatch`. */
+  material_id?: string;
+  /** The measure the design lacks, for `measure_missing`. */
+  measures?: MeasureType[];
 }
 
 export interface StepCostLine {
@@ -61,8 +65,9 @@ export function materialFit(material: MaterialFacts, need: MaterialBasis | UnitD
   const mismatch = (what: string): StepRefusal => ({
     code: 'unit_mismatch',
     message: `Material ${material.key} is priced per ${material.pricedUnit.key}, which cannot be charged ${what}`,
+    material_id: material.id,
   });
-  const noDensity: StepRefusal = { code: 'density_missing', message: `Material ${material.key} has no density` };
+  const noDensity: StepRefusal = { code: 'density_missing', message: `Material ${material.key} has no density`, material_id: material.id };
 
   if (typeof need === 'string') {
     if (priced !== BASIS_DIMENSION[need]) return mismatch(`by ${need}`);
@@ -116,7 +121,7 @@ export function costStep(input: {
   /** The measure's value in `unitKey`, or why it has none. */
   const measure = (type: MeasureType, unitKey: string): Prisma.Decimal | StepRefusal => {
     const found = input.measures.find((candidate) => candidate.type === type);
-    if (!found) return { code: 'measure_missing', message: `The design has no ${type} measure` };
+    if (!found) return { code: 'measure_missing', message: `The design has no ${type} measure`, measures: [type] };
     return convert(found.value, unit(found.unit), unit(unitKey));
   };
   const quantity = new Prisma.Decimal(input.quantity);

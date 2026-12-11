@@ -36,14 +36,30 @@ export const sizingSchema = z.discriminatedUnion('mode', [
     ),
   z.strictObject({
     mode: z.literal('named'),
+    // `key` is the stable reference orders and checks use; `name` is what people read ("Ring 52").
     sizes: z
-      .array(z.strictObject({ key: sizeKeySchema, scale: scaleSchema }))
+      .array(z.strictObject({ key: sizeKeySchema, name: z.string().trim().min(1).max(40), scale: scaleSchema }))
       .min(1)
       .max(20)
-      .refine((sizes) => new Set(sizes.map((size) => size.key)).size === sizes.length, 'size keys must not repeat'),
+      .refine((sizes) => new Set(sizes.map((size) => size.key)).size === sizes.length, 'size keys must not repeat')
+      .refine(
+        (sizes) => new Set(sizes.map((size) => size.name.toLowerCase())).size === sizes.length,
+        'size names must not repeat, in any case',
+      ),
   }),
 ]);
 export type Sizing = z.infer<typeof sizingSchema>;
+
+/** A size as chosen, as clients read it: a scale, or a named size's key with its name. */
+export const chosenSizeSchema = z.union([z.strictObject({ scale: z.string() }), z.strictObject({ named: z.string(), name: z.string() })]);
+export type ChosenSize = z.infer<typeof chosenSizeSchema>;
+
+/** A chosen size with its name from the product's sizing as it is now; the key stands in for a size it no longer has. */
+export function namedSize(sizing: Sizing, size: { scale: string } | { named: string }): ChosenSize {
+  if ('scale' in size) return { scale: size.scale };
+  const found = sizing.mode === 'named' ? sizing.sizes.find((candidate) => candidate.key === size.named) : undefined;
+  return { named: size.named, name: found?.name ?? size.named };
+}
 
 export interface ScalableMeasure {
   type: MeasureType;

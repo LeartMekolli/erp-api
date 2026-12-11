@@ -137,7 +137,7 @@ describe('catalog demo seed', () => {
     ].sort());
     // The parts carry the design; the bail is fixed in size and in material; the set has none of its own.
     expect([byKey('pendant_part').fileVersionId, byKey('bail_part').fileVersionId]).toEqual([design, design]);
-    expect(byKey('pendant_part').sizing).toMatchObject({ mode: 'named', sizes: [{ key: 'S' }, { key: 'M' }, { key: 'L' }] });
+    expect(byKey('pendant_part').sizing).toMatchObject({ mode: 'named', sizes: [{ key: 'S', name: 'Small' }, { key: 'M', name: 'Medium' }, { key: 'L', name: 'Large' }] });
     expect(byKey('bail_part')).toMatchObject({ sizing: { mode: 'none' }, material: { key: 'resin_standard' } });
     expect(byKey('pendant_set').fileVersionId).toBeNull();
     expect(byKey('pendant_set').parts.map((part) => [part.part.key, part.quantity, part.size])).toEqual([

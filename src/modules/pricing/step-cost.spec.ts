@@ -140,18 +140,18 @@ describe('costStep', () => {
       const result = cost([{ kind: 'per_measure', measure: 'surface_area', unit: 'cm2', rate: '0.4' }], {
         measures: [{ type: 'volume', value: D('3375'), unit: 'mm3' }],
       });
-      expect(result).toEqual({ code: 'measure_missing', message: expect.stringContaining('surface_area') });
+      expect(result).toEqual({ code: 'measure_missing', message: expect.stringContaining('surface_area'), measures: ['surface_area'] });
     });
 
     it('refuses weight for a material without density', () => {
       const result = cost([silverByWeight], { configuration: { ...silver, densityGCm3: null } });
-      expect(result).toEqual({ code: 'density_missing', message: expect.stringContaining('silver_925') });
+      expect(result).toEqual({ code: 'density_missing', message: expect.stringContaining('silver_925'), material_id: 'm-silver' });
     });
 
     it("refuses a configuration material whose priced unit does not fit the block's basis", () => {
       const perPiece: PricedMaterial = { ...silver, pricedUnit: unit('piece'), price: price('3', 'piece') };
       const result = cost([silverByWeight], { configuration: perPiece });
-      expect(result).toEqual({ code: 'unit_mismatch', message: expect.stringContaining('silver_925') });
+      expect(result).toEqual({ code: 'unit_mismatch', message: expect.stringContaining('silver_925'), material_id: 'm-silver' });
     });
   });
 });

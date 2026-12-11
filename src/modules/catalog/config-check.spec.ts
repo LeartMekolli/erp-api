@@ -170,15 +170,17 @@ describe('checkConfiguration', () => {
         sizing: {
           mode: 'named',
           sizes: [
-            { key: 'S', scale: '0.9' },
-            { key: 'L', scale: '1.1' },
+            { key: 'S', name: 'Small', scale: '0.9' },
+            { key: 'L', name: 'Large', scale: '1.1' },
           ],
         },
       });
       const result = checkConfiguration(input({ product: named, size: { named: 'L' } }));
       expect(result).toMatchObject({ accepted: true, scale: dec('1.1') });
       expect(measure(result, 'volume')).toBe('1331.000000');
-      expect(codes(checkConfiguration(input({ product: named, size: { named: 'XL' } })))).toEqual(['unknown_size']);
+      const unknown = checkConfiguration(input({ product: named, size: { named: 'XL' } }));
+      expect(codes(unknown)).toEqual(['unknown_size']);
+      expect(JSON.stringify(unknown)).toContain('Choose one of the sizes Small, Large');
       expect(codes(checkConfiguration(input({ product: named, size: { scale: dec('1.1') } })))).toEqual(['unknown_size']);
     });
 

@@ -31,6 +31,8 @@ export type AuditAction =
   | 'product.changed'
   | 'material.changed'
   | 'option_value.changed'
+  | 'option_rule.created'
+  | 'option_rule.deleted'
   | 'customer.changed'
   | 'customer.member_changed'
   | 'customer.addresses_changed'

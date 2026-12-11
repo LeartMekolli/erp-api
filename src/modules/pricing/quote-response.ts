@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { REFUSAL_CODES } from '../catalog/check-response';
+import { REFUSAL_CODES, refusalDetails } from '../catalog/check-response';
 import { currentPriceSchema } from '../catalog/material-response';
 import { MEASURE_TYPES } from '../files/measurers';
 import { ADJUSTMENT_KINDS } from './engine';
@@ -28,10 +28,11 @@ export type QuoteRefusalCode = (typeof QUOTE_REFUSAL_CODES)[number];
 export const quoteRefusalSchema = z.strictObject({
   code: z.enum(QUOTE_REFUSAL_CODES),
   message: z.string(),
-  /** The option rule that refused, for `rule_excludes` and `rule_requires`. */
-  rule_id: z.uuid().optional(),
+  ...refusalDetails,
   /** The step type that could not be priced, by key. */
   step: z.string().optional(),
+  /** That step type's name, to show; always with `step`. */
+  step_name: z.string().optional(),
   /** For an assembly: the position of the part that refused. */
   part: z.number().int().optional(),
 });

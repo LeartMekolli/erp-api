@@ -27,6 +27,28 @@ export const checkRequestSchema = z.object({
   file_version_id: z.uuid().optional(),
 });
 
+/**
+ * Whether a design file version may be priced or checked: for a customer, only its own files;
+ * without one, nothing a customer owns (a plain `not` would drop files with no owner type, as NULL
+ * never compares). Row-level security already hides other workspaces' files.
+ */
+export async function isUsableFileVersion(
+  tx: Prisma.TransactionClient,
+  versionId: string,
+  customerId: string | null,
+): Promise<boolean> {
+  const version = await tx.fileVersion.findFirst({
+    where: {
+      id: versionId,
+      file: customerId
+        ? { ownerType: 'customer', ownerId: customerId }
+        : { OR: [{ ownerType: null }, { ownerType: { not: 'customer' } }] },
+    },
+    select: { id: true },
+  });
+  return version !== null;
+}
+
 export type Evaluation =
   | { accepted: false; reasons: Refusal[] }
   | {
@@ -53,6 +75,10 @@ export class CheckService {
 
   async check(tenantId: string, productId: string, body: z.infer<typeof checkRequestSchema>): Promise<CheckResponse> {
     return this.prisma.inTenant(tenantId, async (tx) => {
+      // The check has no customer, so a customer's model is out of reach, as in the price preview.
+      if (body.file_version_id && !(await isUsableFileVersion(tx, body.file_version_id, null))) {
+        throw new NotFoundException('File version not found');
+      }
       const result = await this.evaluate(tx, tenantId, productId, body);
       if (!result.accepted) {
         return result;
@@ -101,7 +127,10 @@ export class CheckService {
     const material = await this.materials.find(tx, result.materialId);
     const price = await this.materials.priceOf(tx, tenantId, material);
     if ('missing' in price) {
-      return { accepted: false, reasons: [{ code: 'price_missing', message: price.missing }] };
+      return {
+        accepted: false,
+        reasons: [{ code: 'price_missing', message: price.missing, material_id: material.id, price_reason: price.reason }],
+      };
     }
     return {
       accepted: true,

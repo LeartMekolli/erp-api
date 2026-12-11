@@ -73,9 +73,9 @@ const RULES = [
 const SIZES = {
   mode: 'named',
   sizes: [
-    { key: 'S', scale: '0.9' },
-    { key: 'M', scale: '1' },
-    { key: 'L', scale: '1.1' },
+    { key: 'S', name: 'Small', scale: '0.9' },
+    { key: 'M', name: 'Medium', scale: '1' },
+    { key: 'L', name: 'Large', scale: '1.1' },
   ],
 };
 

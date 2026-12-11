@@ -20,7 +20,8 @@ export class CheckController {
     description:
       'Unchosen groups take their default, then the option rules run. `size` is `{ "scale": "1.5" }` for a range or ' +
       '`{ "named": "M" }`; without it the design is used as it is. A custom product needs the customer\'s ' +
-      '`file_version_id`; a ready-made one uses its own file. Breaking a rule, a size out of range, an unmeasured ' +
+      '`file_version_id`; a ready-made one uses its own file. A file a customer owns is a 404, as in the price ' +
+      'preview: the check has no customer. Breaking a rule, a size out of range, an unmeasured ' +
       'file or a missing price is a 200 with `accepted: false` and every reason; only malformed input is a 400. ' +
       'Nothing is stored.',
     body: checkRequestSchema,

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { MEASURE_TYPES } from '../files/measurers';
-import { scaleSchema, sizingSchema } from './scaling';
+import { chosenSizeSchema, scaleSchema, sizingSchema } from './scaling';
 import { categoryUsageSchema } from './usage-response';
 
 // What clients receive for categories and products; checked against real
@@ -66,7 +66,8 @@ export const productResponseSchema = z.strictObject({
     z.strictObject({
       product: z.strictObject({ id: z.uuid(), name: z.string() }),
       quantity: z.number().int(),
-      size: partSizeSchema.nullable(),
+      /** As set on the assembly; a named size also has its name, read from the part's sizing. */
+      size: chosenSizeSchema.nullable(),
     }),
   ),
 });

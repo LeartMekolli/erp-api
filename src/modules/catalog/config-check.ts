@@ -1,6 +1,6 @@
 import { Prisma } from '../../generated/prisma/client';
 import type { MeasureUnit } from '../files/measurers';
-import type { REFUSAL_CODES } from './check-response';
+import type { CheckRefusal, REFUSAL_CODES } from './check-response';
 import type { Rule } from './options.service';
 import type { ProductForCheck } from './products.service';
 import { scaleMeasures } from './scaling';
@@ -9,11 +9,7 @@ import { FILES_UNIT_TO_CATALOG } from './units';
 
 export type RefusalCode = (typeof REFUSAL_CODES)[number];
 
-export interface Refusal {
-  code: RefusalCode;
-  message: string;
-  rule_id?: string;
-}
+export type Refusal = CheckRefusal;
 
 export interface CheckInput {
   product: ProductForCheck;
@@ -76,7 +72,7 @@ export function checkConfiguration(input: CheckInput): CheckResult {
     if (group.defaultValueId) {
       chosen.set(group.id, group.defaultValueId);
     } else if (group.required) {
-      reasons.push({ code: 'required_missing', message: `Choose a value for ${group.key}` });
+      reasons.push({ code: 'required_missing', message: `Choose a value for ${group.key}`, group_id: group.id });
     }
   }
 
@@ -111,12 +107,16 @@ export function checkConfiguration(input: CheckInput): CheckResult {
   if (!file) {
     reasons.push({ code: 'file_required', message: 'A measured design file is required' });
   } else if (file.status !== 'measured') {
-    reasons.push({ code: 'file_not_measured', message: `The design file is ${file.status}, not measured yet` });
+    reasons.push({
+      code: 'file_not_measured',
+      message: `The design file is ${file.status}, not measured yet`,
+      file_status: file.status as NonNullable<Refusal['file_status']>,
+    });
   } else {
     const present = new Set(file.measures.map((measure) => measure.type));
     const missing = product.requiredMeasures.filter((type) => !present.has(type));
     if (missing.length > 0) {
-      reasons.push({ code: 'measure_missing', message: `The design file lacks ${missing.join(', ')}` });
+      reasons.push({ code: 'measure_missing', message: `The design file lacks ${missing.join(', ')}`, measures: missing });
     }
   }
 
@@ -175,10 +175,10 @@ export function resolveScale(sizing: Sizing, size: CheckInput['size'], reasons: 
     }
     return size.scale;
   }
-  const keys = sizing.sizes.map((named) => named.key).join(', ');
+  const names = sizing.sizes.map((named) => named.name).join(', ');
   const named = 'named' in size ? sizing.sizes.find((candidate) => candidate.key === size.named) : undefined;
   if (!named) {
-    reasons.push({ code: 'unknown_size', message: `Choose one of the sizes ${keys}` });
+    reasons.push({ code: 'unknown_size', message: `Choose one of the sizes ${names}` });
     return null;
   }
   return new Prisma.Decimal(named.scale);

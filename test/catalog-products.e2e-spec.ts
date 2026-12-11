@@ -6,6 +6,7 @@ import { configureApp } from '../src/bootstrap';
 import { pageSchema } from '../src/common/pagination/page';
 import { newId } from '../src/common/ids/uuid';
 import { PrismaService } from '../src/database/prisma.service';
+import { fileMeasureMissingResponseSchema, fileNotMeasuredResponseSchema } from '../src/modules/catalog/conflict-response';
 import { categoryResponseSchema, productResponseSchema } from '../src/modules/catalog/product-response';
 import { AccessTokenService } from '../src/modules/identity/access-token.service';
 import { expectDocumented } from './documented';
@@ -79,9 +80,9 @@ describe('catalog: categories and products', () => {
     sizing: {
       mode: 'named',
       sizes: [
-        { key: 'S', scale: '0.9' },
-        { key: 'M', scale: '1' },
-        { key: 'L', scale: '1.1' },
+        { key: 'S', name: 'Small', scale: '0.9' },
+        { key: 'M', name: 'Medium', scale: '1' },
+        { key: 'L', name: 'Large', scale: '1.1' },
       ],
     },
   });
@@ -151,7 +152,11 @@ describe('catalog: categories and products', () => {
       { ...customCastPart(categoryId), sizing: { mode: 'range', min: '0', max: '2' } },
       { ...customCastPart(categoryId), sizing: { mode: 'range', min: '1e1', max: '2' } },
       { ...customCastPart(categoryId), sizing: { mode: 'named', sizes: [] } },
-      { ...customCastPart(categoryId), sizing: { mode: 'named', sizes: [{ key: 'S', scale: '1' }, { key: 'S', scale: '2' }] } },
+      { ...customCastPart(categoryId), sizing: { mode: 'named', sizes: [{ key: 'S', name: 'Small', scale: '1' }, { key: 'S', name: 'Big', scale: '2' }] } },
+      // A size without a name, a name over 40 characters, and the same name twice in another case.
+      { ...customCastPart(categoryId), sizing: { mode: 'named', sizes: [{ key: 'S', scale: '1' }] } },
+      { ...customCastPart(categoryId), sizing: { mode: 'named', sizes: [{ key: 'S', name: 'x'.repeat(41), scale: '1' }] } },
+      { ...customCastPart(categoryId), sizing: { mode: 'named', sizes: [{ key: 'S', name: 'Ring 52', scale: '1' }, { key: 'M', name: 'ring 52', scale: '2' }] } },
     ];
     for (const body of bad) {
       const response = await tenant.owner.post('/catalog/products', body);
@@ -206,17 +211,39 @@ describe('catalog: categories and products', () => {
       tenant.owner.put(`/catalog/products/${productId}/design-file`, { file_version_id: versionId });
 
     const pending = await measuredDesign(prisma, tenant.id, tenant.ownerId, { status: 'uploaded', measures: [] });
-    await attach(ring.id, pending.versionId).expect(409);
+    const unmeasured = await attach(ring.id, pending.versionId).expect(409);
+    expectDocumented(fileNotMeasuredResponseSchema, unmeasured.body);
+    expect(unmeasured.body).toMatchObject({ code: 'file_not_measured', file_status: 'uploaded' });
 
     const noVolume = await measuredDesign(prisma, tenant.id, tenant.ownerId, { measures: [['bounding_box_x', '10', 'mm']] });
     const refused = await attach(ring.id, noVolume.versionId).expect(409);
-    expect((refused.body as { detail: string }).detail).toMatch(/volume/);
+    expectDocumented(fileMeasureMissingResponseSchema, refused.body);
+    expect(refused.body).toMatchObject({ code: 'file_measure_missing', measures: ['volume'], category: { id: categoryId, name: 'Cast metal parts' } });
+
+    // A file that isn't a design: a workflow's document.
+    const workflow = ((await tenant.owner.post('/workflow/workflows', { key: 'casting', name: 'Casting' }).expect(201)).body as { id: string }).id;
+    const document = await measuredDesign(prisma, tenant.id, tenant.ownerId, { workflowId: workflow });
+    expect((await attach(ring.id, document.versionId).expect(409)).body).toMatchObject({ code: 'file_not_design' });
 
     const good = await measuredDesign(prisma, tenant.id, tenant.ownerId);
-    await attach(custom.id, good.versionId).expect(409);
+    expect((await attach(custom.id, good.versionId).expect(409)).body).toMatchObject({ code: 'product_not_ready_made' });
     const attached = await attach(ring.id, good.versionId).expect(200);
     expectDocumented(productResponseSchema, attached.body);
     expect((attached.body as Product).design_file).toEqual({ file_id: good.fileId, version_id: good.versionId });
+  });
+
+  it("refuses moving a ready-made product to a category its design file can't serve", async () => {
+    const tenant = await freshTenant();
+    const { categoryId } = await setup(tenant);
+    const ring = (await tenant.owner.post('/catalog/products', ringModel(categoryId)).expect(201)).body as Product;
+    await tenant.owner.put(`/catalog/products/${ring.id}/design-file`, { file_version_id: (await measuredDesign(prisma, tenant.id, tenant.ownerId)).versionId }).expect(200);
+    const printed = (
+      await tenant.owner.post('/catalog/categories', { key: 'printed', name: 'Printed parts', required_measures: ['volume', 'page_count'] }).expect(201)
+    ).body as { id: string };
+
+    const refused = await tenant.owner.patch(`/catalog/products/${ring.id}`, { category_id: printed.id }).expect(409);
+    expectDocumented(fileMeasureMissingResponseSchema, refused.body);
+    expect(refused.body).toMatchObject({ code: 'file_measure_missing', measures: ['page_count'], category: { id: printed.id, name: 'Printed parts' } });
   });
 
   it('keeps every reference inside the tenant', async () => {
@@ -288,12 +315,16 @@ describe('catalog: categories and products', () => {
 
     // Pinned, it would reach every order line of the product, so only on Luna's own.
     const onShared = await pin(shared, lunasFile.versionId).expect(409);
-    expect((onShared.body as { detail: string }).detail).toBe("A customer's design file can only be pinned on that customer's own product");
+    expect(onShared.body).toMatchObject({
+      code: 'file_other_customer',
+      detail: "A customer's design file can only be pinned on that customer's own product",
+    });
     await pin(solsRing, lunasFile.versionId).expect(409);
     await pin(lunasRing, lunasFile.versionId).expect(200);
 
     // Nor does Luna's product take its file to Sol or to everyone.
     const moved = await tenant.owner.patch(`/catalog/products/${lunasRing}`, { customer_id: sol }).expect(409);
+    expect((moved.body as { code: string }).code).toBe('file_other_customer');
     expect((moved.body as { detail: string }).detail).toMatch(/customer's own design file/);
     await tenant.owner.patch(`/catalog/products/${lunasRing}`, { customer_id: null }).expect(409);
     expect(((await tenant.owner.get(`/catalog/products/${lunasRing}`).expect(200)).body as Product).customer_id).toBe(luna);

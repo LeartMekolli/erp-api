@@ -8,7 +8,7 @@ import { ConfigService } from '../../config/config.service';
 import { PrismaService } from '../../database/prisma.service';
 import { Prisma } from '../../generated/prisma/client';
 import type { Material, Quote, StepPrice } from '../../generated/prisma/client';
-import { CheckService, checkRequestSchema } from '../catalog/check.service';
+import { CheckService, checkRequestSchema, isUsableFileVersion } from '../catalog/check.service';
 import type { Evaluation } from '../catalog/check.service';
 import type { ResolvedPrice } from '../catalog/material-price';
 import { MaterialsService } from '../catalog/materials.service';
@@ -483,21 +483,8 @@ export class QuotesService {
     if (partner && product.kind === 'assembly') {
       throw new BadRequestException("partner_id: a product made of parts is put together by the workspace; a workshop can't be picked for it");
     }
-    if (!requote && body.file_version_id) {
-      // With a customer, only its own files; without, nothing a customer owns (a plain `not` would
-      // drop files with no owner type, as NULL never compares).
-      const owned = await tx.fileVersion.findFirst({
-        where: {
-          id: body.file_version_id,
-          file: context
-            ? { ownerType: 'customer', ownerId: context.customerId }
-            : { OR: [{ ownerType: null }, { ownerType: { not: 'customer' } }] },
-        },
-        select: { id: true },
-      });
-      if (!owned) {
-        throw new NotFoundException('File version not found');
-      }
+    if (!requote && body.file_version_id && !(await isUsableFileVersion(tx, body.file_version_id, context?.customerId ?? null))) {
+      throw new NotFoundException('File version not found');
     }
     const adjustments = await this.adjustments.load(tx, { categoryId: product.categoryId, productId: product.id });
     const groupKey = customer ? customer.groupKey : (body.customer_group ?? null);
@@ -888,17 +875,23 @@ export class QuotesService {
     const materials = new Map<string, PricedMaterial>([['configuration', toPriced(evaluation.material, evaluation.price)]]);
     const list = new Map<string, QuoteMaterial>([[evaluation.material.id, quoteMaterial(evaluation.material, evaluation.price)]]);
     const reasons: QuoteRefusal[] = [];
-    const stepKeys = await this.stepKeys(tx, [...prices.keys()]);
+    const steps = await this.stepNames(tx, [...prices.keys()]);
 
     for (const [stepTypeId, price] of prices) {
       for (const id of namedMaterials(price.blocks as Block[])) {
         if (materials.has(id)) continue;
         const material = await tx.material.findUnique({ where: { id } });
-        const resolved = material ? await this.materials.priceOf(tx, tenantId, material) : { missing: 'it no longer exists' };
-        if (!material || 'missing' in resolved) {
-          const name = material?.key ?? id;
-          const why = 'missing' in resolved ? resolved.missing : '';
-          reasons.push({ code: 'price_missing', step: stepKeys.get(stepTypeId)!, message: `Material ${name}: ${why}` });
+        const resolved = material ? await this.materials.priceOf(tx, tenantId, material) : null;
+        if (!material || !resolved || 'missing' in resolved) {
+          const why = resolved && 'missing' in resolved ? resolved.missing : 'it no longer exists';
+          reasons.push({
+            code: 'price_missing',
+            step: steps.get(stepTypeId)!.key,
+            step_name: steps.get(stepTypeId)!.name,
+            message: `Material ${material?.key ?? id}: ${why}`,
+            material_id: id,
+            ...(resolved && 'missing' in resolved ? { price_reason: resolved.reason } : {}),
+          });
           continue;
         }
         materials.set(id, toPriced(material, resolved));
@@ -911,9 +904,9 @@ export class QuotesService {
     return { materials, list: [...list.values()] };
   }
 
-  private async stepKeys(tx: Prisma.TransactionClient, ids: string[]): Promise<Map<string, string>> {
-    const rows = await tx.stepType.findMany({ where: { id: { in: ids } }, select: { id: true, key: true } });
-    return new Map(rows.map((row) => [row.id, row.key]));
+  private async stepNames(tx: Prisma.TransactionClient, ids: string[]): Promise<Map<string, { key: string; name: string }>> {
+    const rows = await tx.stepType.findMany({ where: { id: { in: ids } }, select: { id: true, key: true, name: true } });
+    return new Map(rows.map((row) => [row.id, { key: row.key, name: row.name }]));
   }
 
   /** Row-level security hides other workspaces' customers, so a foreign id is not found. */

@@ -7,9 +7,12 @@ import { ApiDoc } from '../../docs/api-doc';
 import { CurrentTenant, CurrentUser } from '../identity/auth-context';
 import type { TenantAuth } from '../identity/auth-context';
 import { RequirePermission } from '../identity/route-markers';
+import { pricingPermissionRequiredResponseSchema } from '../workflow/workflow-response';
 import {
   categoryInUseResponseSchema,
   categoryNameTakenResponseSchema,
+  fileMeasureMissingResponseSchema,
+  fileNotMeasuredResponseSchema,
   measureMissingResponseSchema,
   productInUseResponseSchema,
   productNameTakenResponseSchema,
@@ -102,7 +105,8 @@ export class ProductsController {
       '`custom`: the customer brings the design file. `ready_made`: the product pins its own measured file through ' +
       '`PUT /catalog/products/{id}/design-file`. `assembly`: made of ready-made parts (`PUT /catalog/products/{id}/parts`), ' +
       'with no design file and `sizing: none`, never a customer\'s own. `sizing` is `none`, a `range` of scale factors (`min` < `max`), or ' +
-      '`named` sizes each with a scale; scales are decimal strings from 0.01 to 100. `material_id` fixes the material; ' +
+      '`named` sizes, each with a `key` (the code orders and checks refer to), a `name` people read (1 to 40 characters, ' +
+      'unique in the product in any case) and a scale; scales are decimal strings from 0.01 to 100. `material_id` fixes the material; ' +
       'without it, an option value selects one. `key` left out is made from the name. A `key` already in use is a 409 ' +
       '`key_taken`; a name another product has in the same scope (the shared catalog, or the same customer), in any ' +
       'case and retired or not, is a 409 `name_taken` with that `product`. A retired category or material is a 409 ' +
@@ -155,7 +159,11 @@ export class ProductsController {
     summary: "Change a product's name, category, sizing or fixed material.",
     description:
       'Key and kind stay as created. Moving a ready-made product to a category whose required measures its design ' +
-      "file lacks is a 409, and so is changing the customer of a product that carries a customer's own design file. " +
+      'file lacks is a 409 `file_measure_missing` with the missing `measures` and that `category`. Changing the ' +
+      "customer of a product that carries a customer's own design file is a 409 `file_other_customer`. " +
+      "A product on its category's workflow follows the new category's: when that changes its priced steps, a move " +
+      'also needs `pricing.write`, else a 403 `pricing_permission_required` naming the steps. New `sizing` that no ' +
+      'longer offers the size an active assembly makes the product at is a 409 `in_use` with those `assemblies` in `used_by`. ' +
       'A name another product has in the scope the product ends up in (a rename, a move between the shared catalog ' +
       'and a customer, or both), in any case, is a 409 `name_taken` with that `product`. `active: false` retires the ' +
       'product and `true` brings it back; retiring is a 409 `in_use` with `used_by` while an active assembly has it as a ' +
@@ -166,10 +174,12 @@ export class ProductsController {
     response: productResponseSchema,
     errors: [
       400,
+      { status: 403, schema: pricingPermissionRequiredResponseSchema },
       404,
       { status: 409, schema: productNameTakenResponseSchema },
       { status: 409, schema: productInUseResponseSchema },
       { status: 409, schema: retiredResponseSchema },
+      { status: 409, schema: fileMeasureMissingResponseSchema },
     ],
   })
   @RequirePermission('catalog.write')
@@ -226,12 +236,19 @@ export class ProductsController {
   @ApiDoc({
     summary: "Pin a measured design file version as a ready-made product's own file.",
     description:
-      'A 409 when the product is custom, the file is not a design, the version is not measured yet, or it lacks a ' +
-      "measure the product's category requires; also when the file is a customer's own and the product isn't that " +
-      "customer's. A later upload never changes the product until it is pinned again.",
+      'A product that is not ready-made is a 409 `product_not_ready_made`; a file that is not a design, a 409 ' +
+      '`file_not_design`; a version not measured yet, a 409 `file_not_measured` with its `file_status`; a version ' +
+      "lacking a measure the product's category requires, a 409 `file_measure_missing` with the missing `measures` " +
+      "and that `category`. A customer's own file on a product that isn't that customer's is a 409 " +
+      '`file_other_customer`. A later upload never changes the product until it is pinned again.',
     body: designFileSchema,
     response: productResponseSchema,
-    errors: [400, 404, 409],
+    errors: [
+      400,
+      404,
+      { status: 409, schema: fileNotMeasuredResponseSchema },
+      { status: 409, schema: fileMeasureMissingResponseSchema },
+    ],
   })
   @RequirePermission('catalog.write')
   @Put('products/:id/design-file')

@@ -281,7 +281,9 @@ describe('pricing: saved quotes', () => {
     await setup.workflow.setSteps([{ key: 'engraving', name: 'Engraving', step_type_id: engraving }]);
 
     const unpriced = await refused(silverPolished(setup));
-    expect(unpriced.reasons).toEqual([{ code: 'step_price_missing', step: 'engraving', message: expect.stringContaining('engraving') }]);
+    expect(unpriced.reasons).toEqual([
+      { code: 'step_price_missing', step: 'engraving', step_name: 'Engraving', message: expect.stringContaining('engraving') },
+    ]);
 
     // A step's own material priced in another currency has no usable price.
     const wax = (
@@ -304,7 +306,16 @@ describe('pricing: saved quotes', () => {
       .expect(200);
     await tenant.owner.put(`/pricing/step-types/${engraving}/prices`, { failure_percent: '0', blocks: [{ kind: 'fixed', amount: '4' }] }).expect(200);
     const noPrice = await refused(silverPolished(setup));
-    expect(noPrice.reasons).toEqual([{ code: 'price_missing', step: 'casting', message: expect.stringContaining('wax') }]);
+    expect(noPrice.reasons).toEqual([
+      {
+        code: 'price_missing',
+        step: 'casting',
+        step_name: 'casting',
+        message: expect.stringContaining('wax'),
+        material_id: wax,
+        price_reason: 'currency_mismatch',
+      },
+    ]);
 
     expect(await quoteCount(tenant.id)).toBe(0);
   });

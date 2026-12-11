@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { optionGroupUsageSchema, optionValueUsageSchema } from './usage-response';
+import { catalogRefSchema, optionGroupUsageSchema, optionValueUsageSchema } from './usage-response';
 
 // What clients receive for option groups, values and rules; checked against
 // real responses in the e2e tests.
@@ -35,5 +35,9 @@ export const optionRuleResponseSchema = z.strictObject({
   kind: z.enum(['excludes', 'requires']),
   value_id: z.uuid(),
   target_value_ids: z.array(z.uuid()),
+  /** The rule's value by name; `active` is false when it or its group is retired. */
+  value: catalogRefSchema,
+  /** The targets by name, in the order of `target_value_ids`; `active` as on `value`. */
+  targets: z.array(catalogRefSchema),
 });
 export type OptionRuleResponse = z.infer<typeof optionRuleResponseSchema>;

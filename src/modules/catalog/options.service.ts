@@ -7,6 +7,7 @@ import { AuditService } from '../audit/audit.service';
 import type { TenantAuth } from '../identity/auth-context';
 import { assertNameFree, catalogKeyFor, keyTaken } from './names';
 import type { OptionGroupResponse, OptionRuleResponse, OptionValueResponse } from './option-response';
+import { assertRuleCrossesGroups, assertRuleIsNew, assertRuleValuesLive, assertRulesKeepTargets, ruleResponses } from './option-rules';
 import { assertCanRetire, assertNotRetired } from './retire';
 import type { PickedItem } from './retire';
 import { emptyOptionGroupUsage, emptyOptionValueUsage, optionGroupUsage, optionValueUsage } from './usage';
@@ -105,9 +106,17 @@ export class OptionsService {
       if (patch.name !== undefined) {
         await assertNameFree(tx, auth.tenantId, 'option_group', patch.name, {}, async (otherId) => (await this.groupsWithValues(tx, [otherId]))[0], id);
       }
-      // Retiring is refused while an active product offers the group; a group has nothing to check on restore.
+      // Retiring is refused while an active product offers the group or a rule needs its values. Restoring
+      // brings back its active values, so their `requires` rules need a live target.
       if (patch.active === false && current.active) {
         await assertCanRetire(tx, 'option_group', id);
+      }
+      if (patch.active === true && !current.active) {
+        const values = await tx.optionValue.findMany({ where: { groupId: id, active: true }, select: { id: true } });
+        await assertRulesKeepTargets(
+          tx,
+          values.map((value) => value.id),
+        );
       }
       const name = patch.name ?? current.name;
       const active = patch.active ?? current.active;
@@ -207,6 +216,10 @@ export class OptionsService {
         picks.push({ kind: 'material', id: materialId, path: 'material_id' });
       }
       await assertNotRetired(tx, picks);
+      // Coming back must not bring a `requires` rule with no live target; going must not leave one.
+      if (restoring) {
+        await assertRulesKeepTargets(tx, [id]);
+      }
       if (patch.active === false && current.active) {
         await assertCanRetire(tx, 'option_value', id);
       }
@@ -214,7 +227,7 @@ export class OptionsService {
         where: { id },
         data: { name: patch.name, materialId: patch.material_id, active: patch.active },
       });
-      if (row.active !== current.active) {
+      if (row.name !== current.name || row.active !== current.active) {
         await this.audit.record(tx, {
           actor: { type: 'user', id: auth.userId },
           action: 'option_value.changed',
@@ -227,13 +240,20 @@ export class OptionsService {
     });
   }
 
-  async createRule(tenantId: string, input: z.infer<typeof createRuleSchema>): Promise<OptionRuleResponse> {
-    return this.prisma.inTenant(tenantId, async (tx) => {
+  /**
+   * Refuses a target in the value's own group (400), retired values (`option_value_retired`), a repeated
+   * rule (`rule_exists`) and one leaving a value that can never be picked (`rule_conflict`).
+   */
+  async createRule(auth: TenantAuth, input: z.infer<typeof createRuleSchema>): Promise<OptionRuleResponse> {
+    return this.prisma.inTenant(auth.tenantId, async (tx) => {
       const ids = [input.value_id, ...input.target_value_ids];
       // Row-level security hides other tenants' values, so a foreign id is simply not found.
       if ((await tx.optionValue.count({ where: { id: { in: ids } } })) !== ids.length) {
         throw new NotFoundException('Option value not found');
       }
+      await assertRuleCrossesGroups(tx, input);
+      await assertRuleValuesLive(tx, input);
+      await assertRuleIsNew(tx, input);
       const rule = await tx.optionRule.create({
         data: {
           kind: input.kind,
@@ -241,21 +261,33 @@ export class OptionsService {
           targets: { create: input.target_value_ids.map((valueId) => ({ valueId })) },
         },
       });
-      return { id: rule.id, kind: input.kind, value_id: input.value_id, target_value_ids: input.target_value_ids };
+      await this.audit.record(tx, {
+        actor: { type: 'user', id: auth.userId },
+        action: 'option_rule.created',
+        subject: { type: 'option_rule', id: rule.id },
+        after: { kind: input.kind, value_id: input.value_id, target_value_ids: input.target_value_ids },
+      });
+      return (await ruleResponses(tx, { id: rule.id }))[0];
     });
   }
 
   async listRules(tenantId: string): Promise<OptionRuleResponse[]> {
-    const rules = await this.prisma.inTenant(tenantId, (tx) => this.rules(tx));
-    return rules.map((rule) => ({ id: rule.id, kind: rule.kind, value_id: rule.valueId, target_value_ids: rule.targetValueIds }));
+    return this.prisma.inTenant(tenantId, (tx) => ruleResponses(tx));
   }
 
-  async deleteRule(tenantId: string, id: string): Promise<void> {
-    await this.prisma.inTenant(tenantId, async (tx) => {
-      const { count } = await tx.optionRule.deleteMany({ where: { id } });
-      if (count === 0) {
+  async deleteRule(auth: TenantAuth, id: string): Promise<void> {
+    await this.prisma.inTenant(auth.tenantId, async (tx) => {
+      const [rule] = await ruleResponses(tx, { id });
+      if (!rule) {
         throw new NotFoundException('Option rule not found');
       }
+      await tx.optionRule.delete({ where: { id } });
+      await this.audit.record(tx, {
+        actor: { type: 'user', id: auth.userId },
+        action: 'option_rule.deleted',
+        subject: { type: 'option_rule', id },
+        before: { kind: rule.kind, value_id: rule.value_id, target_value_ids: rule.target_value_ids },
+      });
     });
   }
 

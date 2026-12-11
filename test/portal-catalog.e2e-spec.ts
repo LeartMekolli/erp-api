@@ -114,7 +114,7 @@ describe('portal: what customers see of the catalog', () => {
       name: 'Ring model 12',
       kind: 'ready_made',
       material_id: brass,
-      sizing: { mode: 'named', sizes: [{ key: 'M', scale: '1' }] },
+      sizing: { mode: 'named', sizes: [{ key: 'M', name: 'Medium', scale: '1' }] },
       published: true,
     });
     const design = await measuredDesign(prisma, tenant.id, staffUser.id);

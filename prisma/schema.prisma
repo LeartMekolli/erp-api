@@ -844,7 +844,7 @@ model Product {
   fileVersionId String?  @map("file_version_id") @db.Uuid
   // A material the product fixes, instead of one chosen through an option (B11).
   materialId    String?  @map("material_id") @db.Uuid
-  // { mode: none } | { mode: range, min, max } | { mode: named, sizes: [{ key, scale }] }, scales as decimal strings (C3).
+  // { mode: none } | { mode: range, min, max } | { mode: named, sizes: [{ key, name, scale }] }, scales as decimal strings (C3).
   sizing        Json
   // A retired product stays for what already uses it but is no longer visible to customers or quotable by them.
   active        Boolean  @default(true)
