@@ -46,6 +46,8 @@ export interface PricingRefusal {
   code: 'no_steps' | 'step_price_missing' | 'price_too_large' | StepRefusal['code'];
   /** The step's key, when one step is the cause. */
   step?: string;
+  /** The step's name, with `step`. */
+  step_name?: string;
   message: string;
   material_id?: string;
   measures?: StepRefusal['measures'];
@@ -99,7 +101,7 @@ export function priceConfiguration(input: EngineInput): EngineResult {
   // The steps come in workflow order, and the breakdown keeps it.
   for (const { step, price } of input.steps) {
     if (!price) {
-      reasons.push({ code: 'step_price_missing', step: step.key, message: `Step ${step.key} has no price` });
+      reasons.push({ code: 'step_price_missing', step: step.key, step_name: step.name, message: `Step ${step.key} has no price` });
       continue;
     }
     const cost = costStep({
@@ -111,7 +113,7 @@ export function priceConfiguration(input: EngineInput): EngineResult {
       materials: input.materials,
     });
     if ('code' in cost) {
-      reasons.push({ ...cost, step: step.key, message: `Step ${step.key}: ${cost.message}` });
+      reasons.push({ ...cost, step: step.key, step_name: step.name, message: `Step ${step.key}: ${cost.message}` });
       continue;
     }
     steps.push({ key: step.key, name: step.name, summaryGroup: step.summaryGroup, cost });

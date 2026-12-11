@@ -875,7 +875,7 @@ export class QuotesService {
     const materials = new Map<string, PricedMaterial>([['configuration', toPriced(evaluation.material, evaluation.price)]]);
     const list = new Map<string, QuoteMaterial>([[evaluation.material.id, quoteMaterial(evaluation.material, evaluation.price)]]);
     const reasons: QuoteRefusal[] = [];
-    const stepKeys = await this.stepKeys(tx, [...prices.keys()]);
+    const steps = await this.stepNames(tx, [...prices.keys()]);
 
     for (const [stepTypeId, price] of prices) {
       for (const id of namedMaterials(price.blocks as Block[])) {
@@ -886,7 +886,8 @@ export class QuotesService {
           const why = resolved && 'missing' in resolved ? resolved.missing : 'it no longer exists';
           reasons.push({
             code: 'price_missing',
-            step: stepKeys.get(stepTypeId)!,
+            step: steps.get(stepTypeId)!.key,
+            step_name: steps.get(stepTypeId)!.name,
             message: `Material ${material?.key ?? id}: ${why}`,
             material_id: id,
             ...(resolved && 'missing' in resolved ? { price_reason: resolved.reason } : {}),
@@ -903,9 +904,9 @@ export class QuotesService {
     return { materials, list: [...list.values()] };
   }
 
-  private async stepKeys(tx: Prisma.TransactionClient, ids: string[]): Promise<Map<string, string>> {
-    const rows = await tx.stepType.findMany({ where: { id: { in: ids } }, select: { id: true, key: true } });
-    return new Map(rows.map((row) => [row.id, row.key]));
+  private async stepNames(tx: Prisma.TransactionClient, ids: string[]): Promise<Map<string, { key: string; name: string }>> {
+    const rows = await tx.stepType.findMany({ where: { id: { in: ids } }, select: { id: true, key: true, name: true } });
+    return new Map(rows.map((row) => [row.id, { key: row.key, name: row.name }]));
   }
 
   /** Row-level security hides other workspaces' customers, so a foreign id is not found. */

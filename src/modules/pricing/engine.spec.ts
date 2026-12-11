@@ -130,8 +130,14 @@ describe('priceConfiguration', () => {
     expect(result).toEqual({
       accepted: false,
       reasons: [
-        { code: 'step_price_missing', step: 'casting', message: expect.stringContaining('casting') },
-        { code: 'measure_missing', step: 'plating', message: expect.stringContaining('surface_area'), measures: ['surface_area'] },
+        { code: 'step_price_missing', step: 'casting', step_name: 'casting', message: expect.stringContaining('casting') },
+        {
+          code: 'measure_missing',
+          step: 'plating',
+          step_name: 'plating',
+          message: expect.stringContaining('surface_area'),
+          measures: ['surface_area'],
+        },
       ],
     });
   });

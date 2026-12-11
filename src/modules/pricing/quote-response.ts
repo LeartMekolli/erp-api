@@ -31,6 +31,8 @@ export const quoteRefusalSchema = z.strictObject({
   ...refusalDetails,
   /** The step type that could not be priced, by key. */
   step: z.string().optional(),
+  /** That step type's name, to show; always with `step`. */
+  step_name: z.string().optional(),
   /** For an assembly: the position of the part that refused. */
   part: z.number().int().optional(),
 });
