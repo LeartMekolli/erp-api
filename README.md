@@ -28,7 +28,34 @@ A request is authenticated, scoped to its tenant and validated with Zod before i
 
 ![Core tables](.github/er-overview.png)
 
-The overview shows 22 core tables, from a catalog product to a paid partner, out of 125 in `prisma/schema.prisma`. Every table also carries a `tenant_id`, left out of the diagram.
+The overview shows 21 core tables, from a catalog product to a paid partner, out of 125 in `prisma/schema.prisma`. Every table also carries a `tenant_id`, left out of the diagrams.
+
+<details>
+<summary>Catalog and pricing</summary>
+
+![Catalog and pricing tables](.github/er-catalog-and-pricing.png)
+
+A product has a material, a category, option groups and a workflow. Each workflow step runs always, or only when or unless chosen option values say so. Step types are priced per material from typed cost blocks, and a quote stores its breakdown and the workflow version it was priced on.
+
+</details>
+
+<details>
+<summary>Production and quality</summary>
+
+![Production and quality tables](.github/er-production-and-quality.png)
+
+Each order line becomes a work-order group with one work order per piece, on a frozen workflow version. Every move is a transition with its checklist answers, photos and defect. Partners declare the step types they can do, and a job is offered to them as an assignment.
+
+</details>
+
+<details>
+<summary>Money</summary>
+
+![Money tables](.github/er-money.png)
+
+Orders are paid through Stripe Checkout or invoiced, and partners are paid through Stripe Connect. Every movement of money is a ledger journal whose lines sum to zero. Webhooks land in `payment_event`, stored once and applied later by the worker.
+
+</details>
 
 ## Tech stack
 
