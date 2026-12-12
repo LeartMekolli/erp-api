@@ -675,7 +675,7 @@ describe('users and roles administration', () => {
   });
 
   describe('permissions', () => {
-    it('describes all 40 permissions to a member and refuses an accountant', async () => {
+    it('describes all 42 permissions to a member and refuses an accountant', async () => {
       const tenant = await freshTenant();
       const member = await createTestUser(prisma, tenant.id, { roles: ['member'] });
       const accountant = await createTestUser(prisma, tenant.id, { roles: ['accountant'] });
@@ -683,7 +683,7 @@ describe('users and roles administration', () => {
       const response = await call('get', '/permissions', await tokenFor(tenant.id, member.id)).expect(200);
       expectDocumented(permissionListResponseSchema, response.body);
       const rows = (response.body as { data: { key: string; area: { key: string } }[] }).data;
-      expect(rows).toHaveLength(40);
+      expect(rows).toHaveLength(42);
       expect(rows[0]).toMatchObject({ key: 'settings.read', area: { key: 'settings', name: 'Settings' } });
 
       await call('get', '/permissions', await tokenFor(tenant.id, accountant.id)).expect(403);

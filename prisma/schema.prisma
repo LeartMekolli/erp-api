@@ -83,6 +83,7 @@ model Tenant {
   orders          Order[]
   orderLines      OrderLine[]
   orderComments   OrderComment[]
+  chatConversations ChatConversation[]
   orderLineParts  OrderLinePart[]
   orderCounter    OrderCounter?
   paymentAccount  PaymentAccount?
@@ -191,6 +192,8 @@ model User {
   // staff | customer | partner: customer and partner people hold memberships of their own kind, never workspace roles
   kind         String   @default("staff")
   createdAt    DateTime @default(now()) @map("created_at")
+  // The last time the person's client said it was open; chat reads it to tell who is away.
+  lastSeenAt   DateTime? @map("last_seen_at")
 
   tenant         Tenant                   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   roles          UserRole[]
@@ -222,6 +225,18 @@ model User {
   priorityOverrides      CustomerPriority[]
   claimsOpened           Claim[]
   claimLinesDecided      ClaimLine[]
+  chatConversationsCreated ChatConversation[]  @relation("chat_conversation_created_by")
+  chatMemberships          ChatMember[]        @relation("chat_member_user")
+  chatMembersAdded         ChatMember[]        @relation("chat_member_added_by")
+  chatUserStates           ChatUserState[]
+  chatMessages             ChatMessage[]       @relation("chat_message_author")
+  chatMessagesActed        ChatMessage[]       @relation("chat_message_system_actor")
+  chatMessagesAbout        ChatMessage[]       @relation("chat_message_system_subject")
+  chatMentions             ChatMention[]
+  chatReactions            ChatReaction[]
+  chatPins                 ChatPin[]
+  chatSaved                ChatSaved[]
+  chatThreadStates         ChatThreadState[]
 
   @@unique([tenantId, email])
   @@unique([tenantId, id])
@@ -635,6 +650,7 @@ model FileVersion {
   transitionPhotos TransitionPhoto[]
   partnerAgreements Partner[]
   commentAttachments OrderCommentAttachment[]
+  chatAttachments    ChatMessageAttachment[]
   claimPhotos        ClaimPhoto[]
 
   @@unique([fileId, number])
@@ -1613,6 +1629,7 @@ model Partner {
   ratings          JobRating[]
   capacitySnapshots PartnerCapacitySnapshot[]
   comments         OrderComment[]
+  chatConversations ChatConversation[]
   ledgerJournals   LedgerJournal[]
   ledgerLines      LedgerLine[]
   payoutAccount    PartnerPayoutAccount?
@@ -1939,6 +1956,7 @@ model Order {
   releasedBy     User?          @relation(fields: [tenantId, releasedByUserId], references: [tenantId, id], onDelete: NoAction)
   lines          OrderLine[]
   comments       OrderComment[]
+  chatConversations ChatConversation[]
   ledgerJournals LedgerJournal[]
   payments       OrderPayment[]
   invoice        Invoice?
@@ -2300,6 +2318,239 @@ model OrderCommentAttachment {
   @@unique([commentId, fileVersionId])
   @@index([tenantId, fileVersionId])
   @@map("order_comment_attachment")
+}
+
+// A chat room: one of an order's three (team, customer, one per partner that held a line), a direct one
+// between two people, or a group. The order ones are made by triggers (chat_order_conversations,
+// chat_partner_conversation), never by code. Kept in the migration 20261212120000_chat, which Prisma
+// cannot express: partial unique indexes (one team and one customer room per order, one per order and
+// partner, one direct room per pair) and CHECKs (an order kind names its order, order_partner its partner,
+// direct its key, group its title).
+model ChatConversation {
+  id              String    @id @default(uuid(7)) @db.Uuid
+  tenantId        String    @default(dbgenerated("(current_setting('app.current_tenant_id'::text))::uuid")) @map("tenant_id") @db.Uuid
+  // order_team | order_customer | order_partner | direct | group
+  kind            String
+  orderId         String?   @map("order_id") @db.Uuid
+  partnerId       String?   @map("partner_id") @db.Uuid
+  title           String?
+  // The two user ids, sorted and joined with ":".
+  directKey       String?   @map("direct_key")
+  createdByUserId String?   @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at")
+  lastMessageId   String?   @map("last_message_id") @db.Uuid
+  lastMessageAt   DateTime? @map("last_message_at")
+  // A group everyone has left.
+  closedAt        DateTime? @map("closed_at")
+  // Set when an outsider writes, cleared when staff write.
+  unansweredSince DateTime? @map("unanswered_since")
+  inboxNotifiedAt DateTime? @map("inbox_notified_at")
+
+  tenant      Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  order       Order?              @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Cascade)
+  partner     Partner?            @relation(fields: [tenantId, partnerId], references: [tenantId, id], onDelete: NoAction)
+  createdBy   User?               @relation("chat_conversation_created_by", fields: [tenantId, createdByUserId], references: [tenantId, id], onDelete: NoAction)
+  lastMessage ChatMessage?        @relation("chat_conversation_last_message", fields: [tenantId, lastMessageId], references: [tenantId, id], onDelete: NoAction)
+  members     ChatMember[]
+  userStates  ChatUserState[]
+  messages    ChatMessage[]       @relation("chat_message_conversation")
+  pins        ChatPin[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, orderId])
+  @@map("chat_conversation")
+}
+
+// Who is in a direct or group conversation; order rooms have no members (access follows the order).
+model ChatMember {
+  id            String    @id @default(uuid(7)) @db.Uuid
+  tenantId      String    @default(dbgenerated("(current_setting('app.current_tenant_id'::text))::uuid")) @map("tenant_id") @db.Uuid
+  conversationId String   @map("conversation_id") @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  addedByUserId String?   @map("added_by_user_id") @db.Uuid
+  joinedAt      DateTime  @default(now()) @map("joined_at")
+  leftAt        DateTime? @map("left_at")
+
+  conversation ChatConversation @relation(fields: [tenantId, conversationId], references: [tenantId, id], onDelete: Cascade)
+  user         User             @relation("chat_member_user", fields: [tenantId, userId], references: [tenantId, id], onDelete: NoAction)
+  addedBy      User?            @relation("chat_member_added_by", fields: [tenantId, addedByUserId], references: [tenantId, id], onDelete: NoAction)
+
+  @@unique([conversationId, userId])
+  @@unique([tenantId, id])
+  @@index([tenantId, userId])
+  @@map("chat_member")
+}
+
+// One person's view of one conversation: how far they have read, and what they asked for.
+model ChatUserState {
+  id                String    @id @default(uuid(7)) @db.Uuid
+  tenantId          String    @default(dbgenerated("(current_setting('app.current_tenant_id'::text))::uuid")) @map("tenant_id") @db.Uuid
+  conversationId    String    @map("conversation_id") @db.Uuid
+  userId            String    @map("user_id") @db.Uuid
+  lastReadMessageId String?   @map("last_read_message_id") @db.Uuid
+  lastReadAt        DateTime? @map("last_read_at")
+  mutedUntil        DateTime? @map("muted_until")
+  archivedAt        DateTime? @map("archived_at")
+  following         Boolean   @default(false)
+  // wrote | mentioned | manual | inbox
+  followReason      String?   @map("follow_reason")
+
+  conversation    ChatConversation @relation(fields: [tenantId, conversationId], references: [tenantId, id], onDelete: Cascade)
+  user            User             @relation(fields: [tenantId, userId], references: [tenantId, id], onDelete: NoAction)
+  lastReadMessage ChatMessage?     @relation(fields: [tenantId, lastReadMessageId], references: [tenantId, id], onDelete: NoAction)
+
+  @@unique([conversationId, userId])
+  @@unique([tenantId, id])
+  @@map("chat_user_state")
+}
+
+// A message, or a system line (a group created, renamed, someone added or gone). Full-text search uses the
+// expression index chat_message_search_idx on to_tsvector('simple', body), in the migration; queries must
+// use that exact expression to hit it.
+model ChatMessage {
+  id                  String                  @id @default(uuid(7)) @db.Uuid
+  tenantId            String                  @default(dbgenerated("(current_setting('app.current_tenant_id'::text))::uuid")) @map("tenant_id") @db.Uuid
+  conversationId      String                  @map("conversation_id") @db.Uuid
+  // user | system
+  kind                String
+  authorUserId        String?                 @map("author_user_id") @db.Uuid
+  body                String                  @default("")
+  mentionsEveryone    Boolean                 @default(false) @map("mentions_everyone")
+  replyToMessageId    String?                 @map("reply_to_message_id") @db.Uuid
+  threadRootId        String?                 @map("thread_root_id") @db.Uuid
+  threadReplyCount    Int                     @default(0) @map("thread_reply_count")
+  threadLastReplyAt   DateTime?               @map("thread_last_reply_at")
+  // Chosen by the sender's client, so a retried send is not stored twice.
+  clientMessageId     String?                 @map("client_message_id") @db.Uuid
+  // group_created | renamed | member_added | member_removed | member_left
+  systemEvent         String?                 @map("system_event")
+  systemActorUserId   String?                 @map("system_actor_user_id") @db.Uuid
+  systemSubjectUserId String?                 @map("system_subject_user_id") @db.Uuid
+  systemOldTitle      String?                 @map("system_old_title")
+  systemNewTitle      String?                 @map("system_new_title")
+  editedAt            DateTime?               @map("edited_at")
+  deletedAt           DateTime?               @map("deleted_at")
+  createdAt           DateTime                @default(now()) @map("created_at")
+
+  conversation     ChatConversation        @relation("chat_message_conversation", fields: [tenantId, conversationId], references: [tenantId, id], onDelete: Cascade)
+  author           User?                   @relation("chat_message_author", fields: [tenantId, authorUserId], references: [tenantId, id], onDelete: NoAction)
+  systemActor      User?                   @relation("chat_message_system_actor", fields: [tenantId, systemActorUserId], references: [tenantId, id], onDelete: NoAction)
+  systemSubject    User?                   @relation("chat_message_system_subject", fields: [tenantId, systemSubjectUserId], references: [tenantId, id], onDelete: NoAction)
+  replyTo          ChatMessage?            @relation("chat_message_reply_to", fields: [tenantId, replyToMessageId], references: [tenantId, id], onDelete: NoAction)
+  replies          ChatMessage[]           @relation("chat_message_reply_to")
+  threadRoot       ChatMessage?            @relation("chat_message_thread_root", fields: [tenantId, threadRootId], references: [tenantId, id], onDelete: NoAction)
+  threadReplies    ChatMessage[]           @relation("chat_message_thread_root")
+  lastOfConversations ChatConversation[]   @relation("chat_conversation_last_message")
+  readBy           ChatUserState[]
+  attachments      ChatMessageAttachment[]
+  mentions         ChatMention[]
+  reactions        ChatReaction[]
+  pins             ChatPin[]
+  saved            ChatSaved[]
+  threadStates     ChatThreadState[]       @relation("chat_thread_state_root")
+  threadReadBy     ChatThreadState[]       @relation("chat_thread_state_last_read")
+
+  @@unique([tenantId, id])
+  @@unique([authorUserId, clientMessageId])
+  @@index([tenantId, conversationId, threadRootId, id])
+  @@map("chat_message")
+}
+
+// At most 10 per message (CHECK in the migration).
+model ChatMessageAttachment {
+  id            String @id @default(uuid(7)) @db.Uuid
+  tenantId      String @default(dbgenerated("(current_setting('app.current_tenant_id'::text))::uuid")) @map("tenant_id") @db.Uuid
+  messageId     String @map("message_id") @db.Uuid
+  fileVersionId String @map("file_version_id") @db.Uuid
+  position      Int
+
+  message     ChatMessage @relation(fields: [tenantId, messageId], references: [tenantId, id], onDelete: Cascade)
+  fileVersion FileVersion @relation(fields: [tenantId, fileVersionId], references: [tenantId, id], onDelete: NoAction)
+
+  @@unique([messageId, position])
+  @@unique([messageId, fileVersionId])
+  @@index([tenantId, fileVersionId])
+  @@map("chat_message_attachment")
+}
+
+model ChatMention {
+  id        String @id @default(uuid(7)) @db.Uuid
+  tenantId  String @default(dbgenerated("(current_setting('app.current_tenant_id'::text))::uuid")) @map("tenant_id") @db.Uuid
+  messageId String @map("message_id") @db.Uuid
+  userId    String @map("user_id") @db.Uuid
+
+  message ChatMessage @relation(fields: [tenantId, messageId], references: [tenantId, id], onDelete: Cascade)
+  user    User        @relation(fields: [tenantId, userId], references: [tenantId, id], onDelete: NoAction)
+
+  @@unique([messageId, userId])
+  @@index([tenantId, userId])
+  @@map("chat_mention")
+}
+
+model ChatReaction {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  tenantId  String   @default(dbgenerated("(current_setting('app.current_tenant_id'::text))::uuid")) @map("tenant_id") @db.Uuid
+  messageId String   @map("message_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  emoji     String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  message ChatMessage @relation(fields: [tenantId, messageId], references: [tenantId, id], onDelete: Cascade)
+  user    User        @relation(fields: [tenantId, userId], references: [tenantId, id], onDelete: NoAction)
+
+  @@unique([messageId, userId, emoji])
+  @@index([tenantId, userId])
+  @@map("chat_reaction")
+}
+
+model ChatPin {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  tenantId       String   @default(dbgenerated("(current_setting('app.current_tenant_id'::text))::uuid")) @map("tenant_id") @db.Uuid
+  conversationId String   @map("conversation_id") @db.Uuid
+  messageId      String   @unique @map("message_id") @db.Uuid
+  pinnedByUserId String   @map("pinned_by_user_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  conversation ChatConversation @relation(fields: [tenantId, conversationId], references: [tenantId, id], onDelete: Cascade)
+  message      ChatMessage      @relation(fields: [tenantId, messageId], references: [tenantId, id], onDelete: Cascade)
+  pinnedBy     User             @relation(fields: [tenantId, pinnedByUserId], references: [tenantId, id], onDelete: NoAction)
+
+  @@index([tenantId, conversationId])
+  @@map("chat_pin")
+}
+
+// A message a person saved for later.
+model ChatSaved {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  tenantId  String   @default(dbgenerated("(current_setting('app.current_tenant_id'::text))::uuid")) @map("tenant_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  messageId String   @map("message_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user    User        @relation(fields: [tenantId, userId], references: [tenantId, id], onDelete: NoAction)
+  message ChatMessage @relation(fields: [tenantId, messageId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([userId, messageId])
+  @@index([tenantId, messageId])
+  @@map("chat_saved")
+}
+
+// One person's place in one thread, the replies under a root message.
+model ChatThreadState {
+  id                String  @id @default(uuid(7)) @db.Uuid
+  tenantId          String  @default(dbgenerated("(current_setting('app.current_tenant_id'::text))::uuid")) @map("tenant_id") @db.Uuid
+  rootMessageId     String  @map("root_message_id") @db.Uuid
+  userId            String  @map("user_id") @db.Uuid
+  lastReadMessageId String? @map("last_read_message_id") @db.Uuid
+  following         Boolean @default(true)
+
+  rootMessage     ChatMessage  @relation("chat_thread_state_root", fields: [tenantId, rootMessageId], references: [tenantId, id], onDelete: Cascade)
+  user            User         @relation(fields: [tenantId, userId], references: [tenantId, id], onDelete: NoAction)
+  lastReadMessage ChatMessage? @relation("chat_thread_state_last_read", fields: [tenantId, lastReadMessageId], references: [tenantId, id], onDelete: NoAction)
+
+  @@unique([rootMessageId, userId])
+  @@index([tenantId, userId])
+  @@map("chat_thread_state")
 }
 
 // One configured product of an order, priced by its quote and made as one work order group
