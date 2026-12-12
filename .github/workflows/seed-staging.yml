@@ -39,7 +39,7 @@ jobs:
       # GRANT CONNECT ON DATABASE is on the database, not in public, so a reset
       # leaves it alone. Prisma 7.10 has no --skip-seed and does not seed on
       # reset; the seed is the next step. On Neon the migrate role must own
-      # public (see the README), and the URL is the direct host, not `-pooler`.
+      # public, and the URL is the direct host, not `-pooler`.
       - name: Wipe and migrate staging
         env:
           DATABASE_MIGRATE_URL: ${{ secrets.STAGING_DATABASE_MIGRATE_URL }}
