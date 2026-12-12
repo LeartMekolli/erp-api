@@ -5,6 +5,7 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import type { OpenAPIObject, OperationObject, ParameterObject, ReferenceObject, ResponsesObject, SchemaObject } from '@nestjs/swagger';
 import { z } from 'zod';
 import { ConfigService } from '../config/config.service';
+import { CHAT_EVENT_COMPONENTS } from '../modules/chat/chat-events';
 import { IDEMPOTENT_METHODS } from '../modules/idempotency/idempotency.interceptor';
 import { ROUTE_MARKER } from '../modules/identity/route-markers';
 import type { RouteMarker } from '../modules/identity/route-markers';
@@ -37,6 +38,11 @@ const PROBLEM_SCHEMA: SchemaObject = {
   },
   additionalProperties: true,
 };
+
+/** The chat socket's events are not routes, so they are documented as schemas: `ChatEvent` and one per event. */
+function chatEventComponents(): Record<string, SchemaObject> {
+  return Object.fromEntries(Object.entries(CHAT_EVENT_COMPONENTS).map(([name, schema]) => [name, zodToOpenApi(schema, 'output')]));
+}
 
 const ERROR_DESCRIPTIONS: Record<number, string> = {
   400: 'Invalid request',
@@ -238,7 +244,7 @@ export function buildOpenApiDocument(app: INestApplication): OpenAPIObject {
   const document = SwaggerModule.createDocument(app, config);
   document.components = {
     ...document.components,
-    schemas: { ...document.components?.schemas, Problem: PROBLEM_SCHEMA },
+    schemas: { ...document.components?.schemas, Problem: PROBLEM_SCHEMA, ...chatEventComponents() },
   };
 
   const ctx: DocContext = { fileMaxBytes: app.get(ConfigService).get('FILE_MAX_BYTES') };

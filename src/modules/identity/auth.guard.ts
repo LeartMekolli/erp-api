@@ -12,14 +12,13 @@ import type { Request } from 'express';
 import { z } from 'zod';
 import { requestContextOf } from '../../common/request-context/request-context';
 import { PrismaService } from '../../database/prisma.service';
-import { AccessClaims, AccessTokenService } from './access-token.service';
 import { CUSTOMER_ROLES, atLeast } from '../customers/customer-roles';
 import type { CustomerRole } from '../customers/customer-roles';
 import { PARTNER_ROLES, atLeast as atLeastPartner } from '../partners/partner-roles';
 import type { PartnerRole } from '../partners/partner-roles';
-import { AuthContext, PlatformAuth, TenantAuth, setAuth, setCustomerAuth, setPartnerAuth } from './auth-context';
-import { PLATFORM_PERMISSIONS, TenantPermission, isTenantPermission } from './permissions';
+import { AuthContext, TenantAuth, setAuth, setCustomerAuth, setPartnerAuth } from './auth-context';
 import { ROUTE_MARKER, RouteMarker } from './route-markers';
+import { TokenAuthenticator } from './token-authenticator';
 
 function bearerToken(header: string | undefined): string | undefined {
   const match = /^Bearer (\S+)$/.exec(header ?? '');
@@ -38,7 +37,7 @@ function bearerToken(header: string | undefined): string | undefined {
 export class AuthGuard implements CanActivate {
   constructor(
     private readonly reflector: Reflector,
-    private readonly tokens: AccessTokenService,
+    private readonly authenticator: TokenAuthenticator,
     private readonly prisma: PrismaService,
   ) {}
 
@@ -58,12 +57,7 @@ export class AuthGuard implements CanActivate {
       throw new UnauthorizedException();
     }
 
-    const claims = await this.tokens.verify(token);
-    if (await this.tokens.isDenied(claims.jti)) {
-      throw new UnauthorizedException();
-    }
-
-    const auth = claims.tid ? await this.tenantAuth(claims, claims.tid) : await this.platformAuth(claims);
+    const auth = await this.authenticator.authenticate(token);
     setAuth(request, auth);
     this.annotateRequestContext(request, auth);
 
@@ -173,64 +167,6 @@ export class AuthGuard implements CanActivate {
     }
 
     setCustomerAuth(request, { tenantId: auth.tenantId, userId: auth.userId, customerId: customerId.data, role });
-  }
-
-  private async tenantAuth(claims: AccessClaims, tenantId: string): Promise<TenantAuth> {
-    const user = await this.prisma.inTenant(tenantId, (tx) =>
-      tx.user.findUnique({
-        where: { id: claims.sub },
-        select: {
-          status: true,
-          kind: true,
-          tenant: { select: { status: true } },
-          roles: { select: { role: { select: { permissions: { select: { permission: true } } } } } },
-        },
-      }),
-    );
-
-    if (!user || user.status !== 'active') {
-      throw new UnauthorizedException();
-    }
-    if (user.tenant.status !== 'active') {
-      throw new ForbiddenException('Tenant is suspended');
-    }
-
-    const permissions = new Set<TenantPermission>();
-    // Customer and partner people hold no workspace permissions, whatever roles a row may claim.
-    for (const { role } of user.kind === 'staff' ? user.roles : []) {
-      for (const { permission } of role.permissions) {
-        // A key removed from the code constant stops granting anything.
-        if (isTenantPermission(permission)) permissions.add(permission);
-      }
-    }
-
-    return {
-      scope: 'tenant',
-      tenantId,
-      userId: claims.sub,
-      jti: claims.jti,
-      expiresAt: new Date(claims.exp * 1000),
-      permissions,
-    };
-  }
-
-  private async platformAuth(claims: AccessClaims): Promise<PlatformAuth> {
-    const admin = await this.prisma.platformAdmin.findUnique({
-      where: { id: claims.sub },
-      select: { status: true },
-    });
-
-    if (!admin || admin.status !== 'active') {
-      throw new UnauthorizedException();
-    }
-
-    return {
-      scope: 'platform',
-      platformAdminId: claims.sub,
-      jti: claims.jti,
-      expiresAt: new Date(claims.exp * 1000),
-      permissions: new Set(PLATFORM_PERMISSIONS),
-    };
   }
 
   /** For logs and error reports only; authorization never reads it back. */

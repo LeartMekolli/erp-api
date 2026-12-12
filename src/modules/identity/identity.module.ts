@@ -4,6 +4,7 @@ import { JwtModule } from '@nestjs/jwt';
 import { ConfigService } from '../../config/config.service';
 import { ACCESS_TOKEN_SECONDS, AccessTokenService } from './access-token.service';
 import { AuthGuard } from './auth.guard';
+import { TokenAuthenticator } from './token-authenticator';
 
 const AUDIENCE = 'erp-api';
 
@@ -18,7 +19,7 @@ const AUDIENCE = 'erp-api';
       }),
     }),
   ],
-  providers: [AccessTokenService, { provide: APP_GUARD, useClass: AuthGuard }],
-  exports: [AccessTokenService],
+  providers: [AccessTokenService, TokenAuthenticator, { provide: APP_GUARD, useClass: AuthGuard }],
+  exports: [AccessTokenService, TokenAuthenticator],
 })
 export class IdentityModule {}

@@ -161,6 +161,8 @@ const envSchema = z
       .refine((model) => Object.hasOwn(AI_MODELS, model), {
         message: `must be one of ${Object.keys(AI_MODELS).join(', ')}`,
       }),
+    // How often the chat socket re-checks each connection's token and user, in seconds. A test sets 1.
+    CHAT_RECHECK_SECONDS: z.coerce.number().int().min(1).default(60),
     // Whether a worker declares the scheduled jobs (J3). End-to-end tests turn it off: each spec's worker
     // has a queue prefix of its own, so every scheduled job would start at once in every spec. Specs call
     // the per-workspace methods instead; the two that test the schedulers turn it on.

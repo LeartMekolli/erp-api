@@ -11,6 +11,8 @@ import { JobsModule } from './jobs/jobs.module';
 import { AiModule } from './modules/ai/ai.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { CatalogModule } from './modules/catalog/catalog.module';
+import { ChatLiveModule } from './modules/chat/chat-live.module';
+import { ChatModule } from './modules/chat/chat.module';
 import { ClaimsModule } from './modules/claims/claims.module';
 import { CustomersModule } from './modules/customers/customers.module';
 import { FilesModule } from './modules/files/files.module';
@@ -62,6 +64,8 @@ import { StorageModule } from './storage/storage.module';
     ClaimsModule,
     AiModule,
     ReportsModule,
+    ChatModule,
+    ChatLiveModule,
   ],
   // Order matters: the first is outermost, so replayed responses are stripped too.
   providers: [
