@@ -104,6 +104,9 @@ interface Job {
 
 const HELD = ['accepted', 'replaced'];
 
+/** Who asks: a staff token, whose viewer is read fresh, or the viewer a portal guard resolved. */
+type Caller = TenantAuth | ChatViewer;
+
 /** The assignments of one partner on a group that make it that partner's job. */
 const heldBy = (partnerId: string) => ({ where: { partnerId, status: { in: HELD } }, select: { id: true }, take: 1 }) as const;
 
@@ -150,7 +153,7 @@ export class ConversationsService {
 
   // Reading
 
-  async list(auth: TenantAuth, query: ConversationListQuery): Promise<Page<ChatConversationView>> {
+  async list(auth: Caller, query: ConversationListQuery): Promise<Page<ChatConversationView>> {
     const secret = this.config.get('APP_SECRET');
     const after = query.cursor ? decodeCursor(query.cursor, secret) : undefined;
     if (after && (after.key === undefined || (after.key !== 'none' && Number.isNaN(new Date(after.key).getTime())))) {
@@ -209,7 +212,7 @@ export class ConversationsService {
     });
   }
 
-  async get(auth: TenantAuth, id: string): Promise<ChatConversationView> {
+  async get(auth: Caller, id: string): Promise<ChatConversationView> {
     return this.prisma.inTenant(auth.tenantId, async (tx) => {
       const viewer = await this.viewerOf(tx, auth);
       await this.access.requireReadable(tx, viewer, id);
@@ -217,8 +220,34 @@ export class ConversationsService {
     });
   }
 
+  /**
+   * The `order_partner` conversation of the order a job belongs to, for the partner that has held the job (accepted, or
+   * replaced since). A job it was only offered, or another partner's, is a 404, like a group that does not exist.
+   */
+  async forPartnerJob(viewer: ChatViewer, groupId: string): Promise<ChatConversationView> {
+    if (viewer.kind !== 'partner') throw new NotFoundException('Job not found');
+    return this.prisma.inTenant(viewer.tenantId, async (tx) => {
+      const held = { some: { partnerId: viewer.partnerId, status: { in: HELD } } };
+      const line = await tx.orderLine.findFirst({
+        where: {
+          OR: [
+            { group: { is: { id: groupId, assignments: held } } },
+            { parts: { some: { group: { is: { id: groupId, assignments: held } } } } },
+          ],
+        },
+        select: { orderId: true },
+      });
+      const conversation = line
+        ? await tx.chatConversation.findFirst({ where: { kind: 'order_partner', orderId: line.orderId, partnerId: viewer.partnerId }, select: { id: true } })
+        : null;
+      if (!conversation) throw new NotFoundException('Conversation not found');
+      await this.access.requireReadable(tx, viewer, conversation.id);
+      return this.viewOf(tx, viewer, conversation.id);
+    });
+  }
+
   /** The caller's contacts, a page of people. */
-  async people(auth: TenantAuth, query: PeopleQuery): Promise<Page<ChatPerson>> {
+  async people(auth: Caller, query: PeopleQuery): Promise<Page<ChatPerson>> {
     const secret = this.config.get('APP_SECRET');
     const after = query.cursor ? decodeCursor(query.cursor, secret) : undefined;
     return this.prisma.inTenant(auth.tenantId, async (tx) => {
@@ -258,7 +287,7 @@ export class ConversationsService {
   // Direct conversations
 
   /** One conversation per pair, whoever asks first. `created` tells a 201 from a 200. */
-  async direct(auth: TenantAuth, input: DirectInput): Promise<{ conversation: ChatConversationView; created: boolean }> {
+  async direct(auth: Caller, input: DirectInput): Promise<{ conversation: ChatConversationView; created: boolean }> {
     try {
       return await this.directOnce(auth, input);
     } catch (error) {
@@ -268,7 +297,7 @@ export class ConversationsService {
     }
   }
 
-  private async directOnce(auth: TenantAuth, input: DirectInput): Promise<{ conversation: ChatConversationView; created: boolean }> {
+  private async directOnce(auth: Caller, input: DirectInput): Promise<{ conversation: ChatConversationView; created: boolean }> {
     const { result, deliveries } = await this.prisma.inTenant(auth.tenantId, async (tx) => {
       const viewer = await this.viewerOf(tx, auth);
       if (!(await this.access.contacts(tx, viewer)).includes(input.user_id)) throw new NotFoundException('Person not found');
@@ -434,16 +463,16 @@ export class ConversationsService {
     });
   }
 
-  async mute(auth: TenantAuth, id: string, input: Mute): Promise<ChatConversationView> {
+  async mute(auth: Caller, id: string, input: Mute): Promise<ChatConversationView> {
     return this.ownState(auth, id, { mutedUntil: input.until ? new Date(input.until) : null });
   }
 
-  async archive(auth: TenantAuth, id: string, archived: boolean): Promise<ChatConversationView> {
+  async archive(auth: Caller, id: string, archived: boolean): Promise<ChatConversationView> {
     return this.ownState(auth, id, { archivedAt: archived ? new Date() : null });
   }
 
   /** Mute and archive are the caller's own: only their other devices hear of it. */
-  private async ownState(auth: TenantAuth, id: string, state: StatePatch): Promise<ChatConversationView> {
+  private async ownState(auth: Caller, id: string, state: StatePatch): Promise<ChatConversationView> {
     const { result, deliveries } = await this.prisma.inTenant(auth.tenantId, async (tx) => {
       const viewer = await this.viewerOf(tx, auth);
       await this.access.requireReadable(tx, viewer, id);
@@ -499,7 +528,9 @@ export class ConversationsService {
 
   // Helpers
 
-  private async viewerOf(tx: Tx, auth: TenantAuth): Promise<ChatViewer> {
+  private async viewerOf(tx: Tx, auth: Caller): Promise<ChatViewer> {
+    // A viewer the route's guard already resolved (a partner or customer person acting for one organisation).
+    if ('kind' in auth) return auth;
     const viewer = await this.viewers.forUser(tx, auth.tenantId, auth.userId);
     if (!viewer) throw new ForbiddenException('Chat is not available to this account');
     return viewer;

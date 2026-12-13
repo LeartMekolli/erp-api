@@ -887,6 +887,68 @@ export const EVENTS = {
       },
     },
   },
+  // Chat (chat spec, notifications). The subject is the recipient, who is told; `conversation_id` and `message_id`
+  // are kept for the feed's `chat` field and are not in the default text. For a partner, the label and the excerpt
+  // never name an order.
+  'chat.mentioned': {
+    audience: { kind: 'user' },
+    channels: ['email', 'feed'],
+    subjectType: 'user',
+    variables: {
+      author_name: { sample: 'Ada Lovelace' },
+      conversation_label: { sample: 'Order 1001' },
+      excerpt: { sample: 'Can you check the polish on the second part?' },
+      link: { sample: 'https://acme.example/chat/01900000-0000-7000-8000-000000000001', url: true, required: true },
+      conversation_id: { sample: '01900000-0000-7000-8000-000000000001' },
+      message_id: { sample: '01900000-0000-7000-8000-000000000002' },
+    },
+    defaults: {
+      en: {
+        subject: '{{ author_name }} mentioned you in {{ conversation_label }}',
+        body: '{{ author_name }} mentioned you in {{ conversation_label }}:\n\n{{ excerpt }}\n\nOpen the conversation: {{ link }}',
+      },
+    },
+  },
+  // A customer or partner wrote in an order conversation and no staff member follows it.
+  'chat.unanswered': {
+    audience: { kind: 'user' },
+    channels: ['email', 'feed'],
+    subjectType: 'user',
+    variables: {
+      author_name: { sample: 'Luna Jewels' },
+      conversation_label: { sample: 'Order 1001' },
+      excerpt: { sample: 'Could you ship this a day earlier?' },
+      link: { sample: 'https://acme.example/chat/01900000-0000-7000-8000-000000000001', url: true, required: true },
+      conversation_id: { sample: '01900000-0000-7000-8000-000000000001' },
+      message_id: { sample: '01900000-0000-7000-8000-000000000002' },
+    },
+    defaults: {
+      en: {
+        subject: 'New message from {{ author_name }} in {{ conversation_label }}',
+        body: '{{ author_name }} wrote in {{ conversation_label }} and nobody is following it yet:\n\n{{ excerpt }}\n\nOpen the conversation: {{ link }}',
+      },
+    },
+  },
+  // A direct message, or a thread reply, still unread ten minutes later by someone who is not online.
+  'chat.unread_message': {
+    audience: { kind: 'user' },
+    channels: ['email'],
+    subjectType: 'user',
+    variables: {
+      author_name: { sample: 'Ada Lovelace' },
+      conversation_label: { sample: 'Ada Lovelace' },
+      excerpt: { sample: 'Are you free for a quick call?' },
+      link: { sample: 'https://acme.example/chat/01900000-0000-7000-8000-000000000001', url: true, required: true },
+      conversation_id: { sample: '01900000-0000-7000-8000-000000000001' },
+      message_id: { sample: '01900000-0000-7000-8000-000000000002' },
+    },
+    defaults: {
+      en: {
+        subject: 'Unread message from {{ author_name }}',
+        body: '{{ author_name }} wrote to you in {{ conversation_label }}:\n\n{{ excerpt }}\n\nReply here: {{ link }}',
+      },
+    },
+  },
 } as const satisfies Record<string, EventDefinition>;
 
 export type EventKey = keyof typeof EVENTS;

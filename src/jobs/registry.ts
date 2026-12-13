@@ -70,6 +70,13 @@ export const JOBS = {
     attempts: 10,
     backoffMs: 30_000,
   }),
+  // Ten minutes after a direct message or a thread reply, tells one person who has not read it by email, at
+  // most once an hour per conversation. Queued with a delay; one waiting job per person and conversation.
+  'chat.unread_email': defineJob({
+    queue: 'notifications',
+    payload: z.object({ tenantId: z.uuid(), conversationId: z.uuid(), userId: z.uuid() }),
+    jobId: (p) => [p.conversationId, p.userId],
+  }),
   // Checksums a completed file version and runs its measurer (spec 5.3).
   'file.measure': defineJob({
     queue: 'files',

@@ -1,16 +1,20 @@
 import { Module } from '@nestjs/common';
 import { RateLimitModule } from '../../common/rate-limit/rate-limiter';
 import { FilesModule } from '../files/files.module';
+import { NotificationsModule } from '../notifications/notifications.module';
 import { ChatAccess } from './chat-access';
 import { ChatNotifier } from './chat-notifier';
 import { ChatPublisher } from './chat-publisher.service';
+import { ChatSearchService } from './chat-search.service';
 import { ChatUnreadEvents } from './chat-unread-events';
 import { ChatViewers } from './chat-viewers';
 import { ConversationsService } from './conversations.service';
+import { MessageExtrasService } from './message-extras.service';
 import { MessagesService } from './messages.service';
 import { PresenceService } from './presence.service';
 import { ReadStateService } from './read-state.counts';
 import { ReadActionsService } from './read-state.service';
+import { UnreadEmailHandler } from './unread-email.handler';
 
 /**
  * Chat: conversations between staff, partner people and customer people, who may read and write each, the messages
@@ -18,7 +22,7 @@ import { ReadActionsService } from './read-state.service';
  * only the API runs.
  */
 @Module({
-  imports: [FilesModule, RateLimitModule],
+  imports: [FilesModule, NotificationsModule, RateLimitModule],
   providers: [
     ChatAccess,
     ChatViewers,
@@ -29,9 +33,14 @@ import { ReadActionsService } from './read-state.service';
     ChatNotifier,
     ChatUnreadEvents,
     MessagesService,
+    MessageExtrasService,
+    ChatSearchService,
     ReadActionsService,
+    UnreadEmailHandler,
   ],
   exports: [
+    MessageExtrasService,
+    ChatSearchService,
     ChatAccess,
     ChatViewers,
     ChatPublisher,

@@ -9,8 +9,10 @@ import { downloadUrlResponseSchema } from '../files/file-response';
 import { CurrentUser } from '../identity/auth-context';
 import type { TenantAuth } from '../identity/auth-context';
 import { Authenticated } from '../identity/route-markers';
-import { chatMessageSchema, conversationReadOnlyResponseSchema, historyPageSchema } from './chat-response';
-import type { ChatMessageView, HistoryPage } from './chat-response';
+import { ChatSearchService, searchQuerySchema } from './chat-search.service';
+import type { SearchQuery } from './chat-search.service';
+import { chatMessageSchema, conversationReadOnlyResponseSchema, historyPageSchema, searchPageSchema } from './chat-response';
+import type { ChatMessageView, ChatSearchPage, HistoryPage } from './chat-response';
 import { MessagesService, editSchema, historyQuerySchema, sendSchema } from './messages.service';
 import type { EditMessage, HistoryQuery, SendMessage } from './messages.service';
 
@@ -22,7 +24,30 @@ const idParam = new ZodValidationPipe(z.uuid());
  */
 @Controller('chat')
 export class MessagesController {
-  constructor(private readonly messages: MessagesService) {}
+  constructor(
+    private readonly messages: MessagesService,
+    private readonly search: ChatSearchService,
+  ) {}
+
+  @ApiDoc({
+    summary: 'Search the messages the caller can read.',
+    description:
+      'Words in `q` (1 to 200 characters) must all appear in the text of a message, matched whole and without regard to ' +
+      'case. Newest first, a page at a time. Deleted messages and system lines are never found, and neither is anything ' +
+      'in a conversation the caller may not read or, for a group they left, said after they left. Narrow with ' +
+      '`conversation_id`, `author_id`, `order_id` (the order of an order conversation; a partner has no order id, so ' +
+      'their result is empty), `from` and `to` (inclusive date-times) and `has` (`file`, `mention` or `pin`, as in ' +
+      'history). Each hit has the message, its conversation, and a `snippet` with the matches between `<<` and `>>`. ' +
+      "A partner's hits carry `<#order>` for an order token and no references, in the snippet too.",
+    query: searchQuerySchema,
+    response: searchPageSchema,
+    errors: [400],
+  })
+  @Authenticated()
+  @Get('search')
+  async find(@CurrentUser() auth: TenantAuth, @Query(new ZodValidationPipe(searchQuerySchema)) query: SearchQuery): Promise<ChatSearchPage> {
+    return this.search.search(await this.messages.viewerOf(auth), query);
+  }
 
   @ApiDoc({
     summary: "A page of a conversation's messages, newest first unless `after` or `around` is given.",

@@ -25,12 +25,21 @@ export const feedEntrySchema = z.strictObject({
   job: z.strictObject({ id: z.uuid(), partner_id: z.uuid() }).nullable(),
   /** The payout a notice is about, with the partner it was paid to, so the app can open that partner's earnings; null for any other notice. */
   payout: z.strictObject({ id: z.uuid(), partner_id: z.uuid() }).nullable(),
+  /** The conversation and message a chat notice is about, so the app can open it; null for any other notice. */
+  chat: z.strictObject({ conversation_id: z.uuid(), message_id: z.uuid() }).nullable(),
   title: z.string(),
   body: z.string(),
   created_at: z.string(),
   read_at: z.string().nullable(),
 });
 export type FeedEntry = z.infer<typeof feedEntrySchema>;
+
+/** The conversation and message a `chat.*` notice kept in its payload; null for any other notice. */
+function chatOf(eventKey: string, payload: unknown): FeedEntry['chat'] {
+  if (!eventKey.startsWith('chat.')) return null;
+  const kept = z.object({ conversation_id: z.uuid(), message_id: z.uuid() }).safeParse(payload);
+  return kept.success ? { conversation_id: kept.data.conversation_id, message_id: kept.data.message_id } : null;
+}
 
 /** How many of your entries are unread, for the bell. */
 export const unreadCountSchema = z.strictObject({ count: z.number().int().min(0) });
@@ -72,7 +81,7 @@ export class FeedController {
           ...(query.unread === 'true' ? { readAt: null } : {}),
           ...(after ? { id: { lt: after.id } } : {}),
         },
-        include: { notification: { select: { eventKey: true, subjectType: true, subjectId: true } } },
+        include: { notification: { select: { eventKey: true, subjectType: true, subjectId: true, payload: true } } },
         orderBy: { id: 'desc' },
         take: query.limit + 1,
       });
@@ -101,6 +110,7 @@ export class FeedController {
         subject: { type: row.notification.subjectType, id: row.notification.subjectId },
         job: row.notification.subjectType === 'job_assignment' ? (jobs.get(row.notification.subjectId) ?? null) : null,
         payout: row.notification.subjectType === 'payout' ? (payouts.get(row.notification.subjectId) ?? null) : null,
+        chat: chatOf(row.notification.eventKey, row.notification.payload),
         title: row.title,
         body: row.body,
         created_at: row.createdAt.toISOString(),

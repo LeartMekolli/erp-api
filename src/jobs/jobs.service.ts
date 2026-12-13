@@ -46,8 +46,9 @@ export class JobsService implements OnModuleDestroy {
   /**
    * Validates the payload, then adds the job under a deterministic id so
    * enqueueing the same subject twice keeps one job. A ZodError propagates.
+   * With `delayMs`, the job waits that long before a worker may take it.
    */
-  async enqueue<N extends JobName>(name: N, payload: JobPayload<N>): Promise<void> {
+  async enqueue<N extends JobName>(name: N, payload: JobPayload<N>, options: { delayMs?: number } = {}): Promise<void> {
     const definition = this.registry.jobs[name];
     if (!definition) {
       throw new Error(`Unknown job ${name}`);
@@ -59,6 +60,7 @@ export class JobsService implements OnModuleDestroy {
       backoff: { type: 'exponential', delay: definition.backoffMs },
       removeOnComplete: true,
       removeOnFail: { age: FAILED_JOB_RETENTION_SECONDS },
+      ...(options.delayMs ? { delay: options.delayMs } : {}),
     });
   }
 

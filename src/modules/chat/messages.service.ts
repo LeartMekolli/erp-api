@@ -810,6 +810,17 @@ export class MessagesService {
     return result;
   }
 
+  /** The people with these ids as chat shows them, in the order given; an unknown id is left out. */
+  async people(tx: Tx, tenantId: string, ids: string[]): Promise<ChatPerson[]> {
+    const users = await tx.user.findMany({ where: { id: { in: ids } }, select: PERSON });
+    const byId = new Map(users.map((user) => [user.id, user]));
+    const online = await this.onlineOf(tenantId, ids);
+    return ids.flatMap((id) => {
+      const user = byId.get(id);
+      return user ? [this.person(user, online)] : [];
+    });
+  }
+
   private async onlineOf(tenantId: string, ids: string[]): Promise<Set<string>> {
     const unique = [...new Set(ids)];
     const flags = await Promise.all(unique.map((id) => this.presence.isOnline(tenantId, id)));

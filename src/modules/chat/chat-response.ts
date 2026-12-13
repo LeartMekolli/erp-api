@@ -150,7 +150,12 @@ export const mentionItemSchema = z.strictObject({
 });
 export type MentionItem = z.infer<typeof mentionItemSchema>;
 
-export const unreadTotalsSchema = z.strictObject({
+/** A search hit: the message, its conversation, and a snippet whose matches sit between `<<` and `>>`. */
+export const searchHitSchema = z.strictObject({ message: chatMessageSchema, conversation: conversationSchema, snippet: z.string() });
+export const searchPageSchema = pageSchema(searchHitSchema);
+export type ChatSearchPage = z.infer<typeof searchPageSchema>;
+
+export const unreadTotalsSchema =z.strictObject({
   conversations: z.number().int().min(0),
   messages: z.number().int().min(0),
   mentions: z.number().int().min(0),

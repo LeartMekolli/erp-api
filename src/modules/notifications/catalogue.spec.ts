@@ -10,6 +10,9 @@ describe('notification catalogue', () => {
       'ai.limit_used',
       'auth.password_reset_requested',
       'campaign.budget_used',
+      'chat.mentioned',
+      'chat.unanswered',
+      'chat.unread_message',
       'claim.decided',
       'claim.opened',
       'claim.remake_shipped',
@@ -154,6 +157,19 @@ describe('notification catalogue', () => {
       expect([event, EVENTS[event].audience]).toStrictEqual([event, { kind: 'partner' }]);
     }
     expect(EVENTS['payout.paid'].audience).toStrictEqual({ kind: 'partner', minRole: 'admin' });
+  });
+
+  it('tells one person of a chat event, about that person, with the conversation and message kept and not shown', () => {
+    const variables = ['author_name', 'conversation_id', 'conversation_label', 'excerpt', 'link', 'message_id'];
+    for (const event of ['chat.mentioned', 'chat.unanswered', 'chat.unread_message'] as const) {
+      expect([event, EVENTS[event].audience, EVENTS[event].subjectType]).toEqual([event, { kind: 'user' }, 'user']);
+      expect([event, Object.keys(variablesOf(event)).sort()]).toEqual([event, variables]);
+      expect(urlVariablesOf(event)).toEqual(new Set(['link']));
+      expect(EVENTS[event].defaults.en.subject + EVENTS[event].defaults.en.body).not.toMatch(/conversation_id|message_id/);
+    }
+    expect(EVENTS['chat.mentioned'].channels).toEqual(['email', 'feed']);
+    expect(EVENTS['chat.unanswered'].channels).toEqual(['email', 'feed']);
+    expect(EVENTS['chat.unread_message'].channels).toEqual(['email']);
   });
 
   it.each(events)('%s: every sample is non-empty', (event) => {

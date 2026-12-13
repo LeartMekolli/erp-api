@@ -339,6 +339,8 @@ describe('chat: read state', () => {
       const room = await roomOf(w, 'order_customer');
 
       await say(buyer, room.id, 'Where is it?');
+      // The inbox notice made the owner follow the room (chat.inbox); unfollowing is what this case is about.
+      await a.api.post(`/chat/conversations/${room.id}/unfollow`).expect(200);
       expect(await totals(a)).toMatchObject({ conversations: 0, messages: 0, waiting: 0 });
       expect((await view(a, room.id)).unread_count).toBe(1);
 
@@ -355,6 +357,8 @@ describe('chat: read state', () => {
       const buyer = await customerPerson(w);
       const room = await roomOf(w, 'order_customer');
       await say(buyer, room.id, 'Hello?');
+      // The inbox notice made the owner follow the room (chat.inbox); unfollowed, it is still unanswered but not waiting.
+      await a.api.post(`/chat/conversations/${room.id}/unfollow`).expect(200);
 
       expect(await totals(a)).toMatchObject({ unanswered: 1, waiting: 0 });
       expect(await totals(plain)).toEqual(none);

@@ -1,4 +1,19 @@
-import { customerBillingLink, customerOrderLink, identityLink, webLink } from './web-links';
+import { chatLink, customerBillingLink, customerOrderLink, identityLink, webLink } from './web-links';
+
+describe('chatLink', () => {
+  const target = { webTemplate: 'https://{tenant}.app.example/', slug: 'acme', customerSiteOrigin: 'https://shop.test/' };
+  const id = '01900000-0000-7000-8000-000000000001';
+
+  it('gives each audience its own app', () => {
+    expect(chatLink(target, 'staff', id)).toBe(`https://acme.app.example/chat/${id}`);
+    expect(chatLink(target, { partnerId: 'p1' }, id)).toBe(`https://acme.app.example/partner-portal/p1/chat/${id}`);
+    expect(chatLink(target, 'customer', id)).toBe(`https://shop.test/chat/${id}`);
+  });
+
+  it('has no link for a customer of a workspace without a customer site', () => {
+    expect(chatLink({ ...target, customerSiteOrigin: null }, 'customer', id)).toBeNull();
+  });
+});
 
 describe('webLink', () => {
   it('puts the slug in the host and the token in the fragment', () => {

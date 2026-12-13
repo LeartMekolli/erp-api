@@ -69,7 +69,9 @@ describe('chat: schema', () => {
 
     // Handed on to MetalWorks, which holds the job as accepted: a room of its own, and CastCo's stays.
     await w.staff.post(`/partners/jobs/${order.lines[0].group_id}/reassign`, { partner_id: w.metalworks.id }).expect(201);
-    expect((await partnerRooms()).sort()).toEqual([w.castco.id, w.metalworks.id].sort());
+    expect((await partnerRooms()).toSorted((a, b) => (a ?? '').localeCompare(b ?? ''))).toEqual(
+      [w.castco.id, w.metalworks.id].toSorted((a, b) => a.localeCompare(b)),
+    );
 
     // A second line of one order accepted by the same partner adds nothing.
     const lines = [{ quote_id: await w.quoted() }, { quote_id: await w.quoted() }];
@@ -82,7 +84,9 @@ describe('chat: schema', () => {
     const ofTwo = (await rooms(w, two.id)).filter((room) => room.kind === 'order_partner').map((room) => room.partnerId);
     expect(ofTwo).toEqual([w.castco.id]);
     // The first order is untouched.
-    expect((await partnerRooms()).sort()).toEqual([w.castco.id, w.metalworks.id].sort());
+    expect((await partnerRooms()).toSorted((a, b) => (a ?? '').localeCompare(b ?? ''))).toEqual(
+      [w.castco.id, w.metalworks.id].toSorted((a, b) => a.localeCompare(b)),
+    );
   });
 
   it('a second team conversation for the same order is refused', async () => {
