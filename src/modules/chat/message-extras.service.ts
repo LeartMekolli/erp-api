@@ -55,10 +55,9 @@ export class MessageExtrasService {
   async react(viewer: ChatViewer, messageId: string, emoji: string): Promise<void> {
     const outcome = await this.prisma.inTenant(viewer.tenantId, async (tx) => {
       const row = await this.actionable(tx, viewer, messageId, true);
-      const existing = await tx.chatReaction.findUnique({ where: { messageId_userId_emoji: { messageId, userId: viewer.userId, emoji } } });
-      if (existing) return null;
-      await tx.chatReaction.create({ data: { messageId, userId: viewer.userId, emoji } });
-      return row.conversationId;
+      // Two taps at once must not race into a unique violation: the loser writes nothing and sends nothing.
+      const written = await tx.chatReaction.createMany({ data: [{ messageId, userId: viewer.userId, emoji }], skipDuplicates: true });
+      return written.count > 0 ? row.conversationId : null;
     });
     if (outcome) await this.publishReactions(viewer.tenantId, outcome, messageId);
   }
@@ -145,11 +144,8 @@ export class MessageExtrasService {
   async save(viewer: ChatViewer, messageId: string): Promise<void> {
     await this.prisma.inTenant(viewer.tenantId, async (tx) => {
       await this.actionable(tx, viewer, messageId, false);
-      await tx.chatSaved.upsert({
-        where: { userId_messageId: { userId: viewer.userId, messageId } },
-        create: { userId: viewer.userId, messageId },
-        update: {},
-      });
+      // An insert that ignores a duplicate, so two taps at once cannot race into a unique violation.
+      await tx.chatSaved.createMany({ data: [{ userId: viewer.userId, messageId }], skipDuplicates: true });
     });
   }
 

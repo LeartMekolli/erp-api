@@ -70,8 +70,9 @@ export const JOBS = {
     attempts: 10,
     backoffMs: 30_000,
   }),
-  // Ten minutes after a direct message or a thread reply, tells one person who has not read it by email, at
-  // most once an hour per conversation. Queued with a delay; one waiting job per person and conversation.
+  // Ten quiet minutes after the latest direct message or thread reply (no later than 30 minutes after the first
+  // unread one), tells one person who has not read it by email, at most once an hour per conversation. One waiting
+  // job per person and conversation, pushed out by each new message (`JobsService.enqueueQuiet`).
   'chat.unread_email': defineJob({
     queue: 'notifications',
     payload: z.object({ tenantId: z.uuid(), conversationId: z.uuid(), userId: z.uuid() }),

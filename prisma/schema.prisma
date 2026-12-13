@@ -2453,6 +2453,7 @@ model ChatMessage {
   @@unique([tenantId, id])
   @@unique([authorUserId, clientMessageId])
   @@index([tenantId, conversationId, threadRootId, id])
+  @@index([threadRootId, id])
   @@map("chat_message")
 }
 

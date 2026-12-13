@@ -24,6 +24,7 @@ import { Prisma } from '../../generated/prisma/client';
 import type { Order, Quote, Shipment, ShippingMethod } from '../../generated/prisma/client';
 import { AuditService } from '../audit/audit.service';
 import type { AuditInput } from '../audit/audit.service';
+import { OrderAccessEvents } from '../chat/order-access-events';
 import { CourierAccountService } from '../couriers/courier-account.service';
 import type { Parcel, TrackingStatus } from '../couriers/courier-provider';
 import { RatesService } from '../couriers/rates.service';
@@ -338,6 +339,7 @@ export class OrdersService {
     private readonly courierAccounts: CourierAccountService,
     private readonly shipments: ShipmentsService,
     private readonly states: OrderStatesService,
+    private readonly chatEvents: OrderAccessEvents,
   ) {}
 
   onModuleInit(): void {
@@ -514,6 +516,10 @@ export class OrdersService {
     const subject = { type: 'order', id: placed.id };
     afterCommit = [
       ...afterCommit,
+      async () => {
+        // The order's customer room was made by the database trigger; the customer's open portal learns of it live.
+        await this.chatEvents.orderPlaced(auth.tenantId, placed.id);
+      },
       async () => {
         await this.notifications.raise(auth.tenantId, 'order.placed', subject, { number });
       },

@@ -11,6 +11,7 @@ import type { ChatConversation, ChatMessage } from '../../generated/prisma/clien
 import type { TenantAuth } from '../identity/auth-context';
 import { FilesService } from '../files/files.service';
 import { ChatAccess } from './chat-access';
+import type { Readers } from './chat-access';
 import type { ChatEvent } from './chat-events';
 import { ChatNotifier } from './chat-notifier';
 import { ChatPublisher } from './chat-publisher.service';
@@ -148,10 +149,13 @@ export class MessagesService {
     private readonly readState: ReadStateService,
   ) {}
 
-  /** The viewer of an authenticated request: read fresh, so partner and customer people get their own view. */
+  /**
+   * The viewer of a `/chat` request, read fresh. These routes are for staff: a partner or customer person is a 403, as
+   * on any other staff route, and uses their portal routes instead.
+   */
   async viewerOf(auth: TenantAuth): Promise<ChatViewer> {
-    const viewer = await this.prisma.inTenant(auth.tenantId, (tx) => this.viewers.forUser(tx, auth.tenantId, auth.userId));
-    if (!viewer) throw new ForbiddenException('Chat is not available to this account');
+    const viewer = await this.prisma.inTenant(auth.tenantId, (tx) => this.viewers.forStaff(tx, auth.tenantId, auth.userId));
+    if (!viewer) throw new ForbiddenException('This route is for staff');
     return viewer;
   }
 
@@ -277,7 +281,10 @@ export class MessagesService {
       const clientMessageId = input.client_message_id;
       const existing = await this.prisma.inTenant(viewer.tenantId, async (tx) => {
         const row = await tx.chatMessage.findFirst({ where: { authorUserId: viewer.userId, clientMessageId } });
-        return row ? (await this.view(tx, viewer, [row]))[0] : null;
+        if (!row) return null;
+        // As in `sendOnce`: the id was used for a message in another conversation.
+        if (row.conversationId !== conversationId) throw invalid('client_message_id', 'already used for a message in another conversation');
+        return (await this.view(tx, viewer, [row]))[0];
       });
       if (!existing) throw error;
       return { message: existing, created: false };
@@ -334,7 +341,8 @@ export class MessagesService {
       await this.followMentioned(tx, conversation, parsed.users.filter((id) => id !== viewer.userId && readers.staff.includes(id)));
       if (root) await this.joinThread(tx, root, message, viewer.userId, parsed.users);
 
-      return { message: (await this.view(tx, viewer, [message]))[0], created: true };
+      const readerSets = new Map([[conversation.id, new Set([...readers.staff, ...readers.outsiders.map((reader) => reader.userId)])]]);
+      return { message: (await this.view(tx, viewer, [message], readerSets))[0], created: true };
     });
   }
 
@@ -494,6 +502,8 @@ export class MessagesService {
         throw new ForbiddenException('Only the author or a moderator can delete a message');
       }
       if (row.deletedAt) return false;
+      // Deleting is allowed in a read-only room too (a partner whose job ended, a group someone left): people may
+      // retract their own words after they can no longer write, so there is no `requireWritable` here.
 
       await tx.chatMention.deleteMany({ where: { messageId: row.id } });
       await tx.chatMessageAttachment.deleteMany({ where: { messageId: row.id } });
@@ -583,8 +593,18 @@ export class MessagesService {
     const newOrders = parsed.orders.filter((id) => !known.orders.has(id));
     if (newOrders.length > 0) {
       const visible = await this.access.visibleOrders(tx, viewer, newOrders);
+      // A customer's room shows the id of every order it names to that customer, so it may name only that customer's orders.
+      const ofRoomCustomer = new Set<string>();
+      if (conversation.kind === 'order_customer' && conversation.orderId) {
+        const room = await tx.order.findUnique({ where: { id: conversation.orderId }, select: { customerId: true } });
+        const own = await tx.order.findMany({ where: { id: { in: newOrders }, customerId: room?.customerId }, select: { id: true } });
+        for (const order of own) ofRoomCustomer.add(order.id);
+      }
       for (const id of newOrders) {
         if (!visible.has(id)) errors.push({ path: 'body', message: `<#order:${id}> is not an order you can read` });
+        else if (conversation.kind === 'order_customer' && !ofRoomCustomer.has(id)) {
+          errors.push({ path: 'body', message: `<#order:${id}> is not an order of this customer` });
+        }
       }
     }
     if (errors.length > 0) throw new BadRequestException({ message: 'The message has a token that cannot be used', errors });
@@ -615,9 +635,16 @@ export class MessagesService {
   // After commit
 
   private async afterSend(viewer: ChatViewer, message: ChatMessageView): Promise<void> {
-    await this.publishMessage(viewer.tenantId, message.id, 'message.created', false);
-    await this.safely('unread.changed', () => this.unread.afterSend(viewer.tenantId, message.conversation_id, viewer.userId));
-    await this.safely('afterSend', () => this.notifier.afterSend(viewer.tenantId, message.id));
+    // Who reads the conversation is worked out once and handed to the three steps below.
+    let readers: Readers | undefined;
+    try {
+      readers = await this.prisma.inTenant(viewer.tenantId, (tx) => this.access.readers(tx, message.conversation_id));
+    } catch (error) {
+      this.logger.warn(`Chat readers failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    await this.publishMessage(viewer.tenantId, message.id, 'message.created', false, readers);
+    await this.safely('unread.changed', () => this.unread.afterSend(viewer.tenantId, message.conversation_id, viewer.userId, readers));
+    await this.safely('afterSend', () => this.notifier.afterSend(viewer.tenantId, message.id, readers));
   }
 
   /** The write is committed: a failure here is logged, not sent back as a failed request. */
@@ -633,19 +660,24 @@ export class MessagesService {
    * Sends the message to everyone who reads the conversation now, each as they see it: the same view for people with
    * the same kind, `order.read` and relation to the author, or per person when `personal` (reactions and saves).
    */
-  private async publishMessage(tenantId: string, messageId: string, type: EventType, personal: boolean): Promise<void> {
+  private async publishMessage(tenantId: string, messageId: string, type: EventType, personal: boolean, known?: Readers): Promise<void> {
     await this.safely(type, async () => {
       const deliveries = await this.prisma.inTenant(tenantId, async (tx) => {
         const row = await tx.chatMessage.findUniqueOrThrow({ where: { id: messageId } });
-        const readers = await this.access.readers(tx, row.conversationId);
+        const readers = known ?? (await this.access.readers(tx, row.conversationId));
         const recipients = [...readers.staff, ...readers.outsiders.map((reader) => reader.userId)];
+        const readerSets = new Map([[row.conversationId, new Set(recipients)]]);
 
+        // Every recipient's viewer in one batch, judged by the organisation that owns this conversation, for a person
+        // who belongs to several. Then one view per audience.
+        const viewerOf = await this.viewers.forConversationMany(tx, tenantId, recipients, row.conversationId);
         const groups = new Map<string, { viewer: ChatViewer; userIds: string[] }>();
         for (const userId of recipients) {
-          const viewer = await this.viewers.forUser(tx, tenantId, userId);
+          const viewer = viewerOf.get(userId);
           if (!viewer) continue;
           const orderRead = viewer.kind === 'staff' && viewer.permissions.has('order.read');
-          const key = [viewer.kind, orderRead, userId === row.authorUserId, personal ? userId : ''].join(':');
+          const organisation = viewer.kind === 'partner' ? viewer.partnerId : viewer.kind === 'customer' ? viewer.customerId : '';
+          const key = [viewer.kind, organisation, orderRead, userId === row.authorUserId, personal ? userId : ''].join(':');
           const group = groups.get(key);
           if (group) group.userIds.push(userId);
           else groups.set(key, { viewer, userIds: [userId] });
@@ -653,7 +685,7 @@ export class MessagesService {
 
         const result: ChatDelivery[] = [];
         for (const { viewer, userIds } of groups.values()) {
-          const [message] = await this.view(tx, viewer, [row]);
+          const [message] = await this.view(tx, viewer, [row], readerSets);
           result.push({ userIds, event: messageEvent(type, row.conversationId, message) });
         }
         return result;
@@ -669,7 +701,7 @@ export class MessagesService {
    * conversations the viewer may read, cut at `leftAt` where that applies. Reactions, pins, saves, `seen_count` and a
    * thread's `unread_count` (the viewer's own, 0 when they do not follow it) are filled in here.
    */
-  async view(tx: Tx, viewer: ChatViewer, rows: ChatMessage[]): Promise<ChatMessageView[]> {
+  async view(tx: Tx, viewer: ChatViewer, rows: ChatMessage[], readerSets?: ReadonlyMap<string, ReadonlySet<string>>): Promise<ChatMessageView[]> {
     if (rows.length === 0) return [];
     const live = rows.filter((row) => row.kind === 'user' && !row.deletedAt);
     const liveIds = live.map((row) => row.id);
@@ -701,7 +733,7 @@ export class MessagesService {
     );
     const visibleOrders = await this.access.visibleOrders(tx, viewer, [...new Set(live.flatMap((row) => parseTokens(row.body).orders))]);
     const participants = await this.threadParticipants(tx, rows);
-    const seen = await this.readState.seenCounts(tx, rows);
+    const seen = await this.readState.seenCounts(tx, rows, readerSets);
     const threadUnread = await this.readState.threadUnread(
       tx,
       viewer,

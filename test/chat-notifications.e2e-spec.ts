@@ -81,6 +81,10 @@ describe('chat: notifications', () => {
   const say = (client: { post: (path: string, body?: object) => request.Test }, conversationId: string, body: string) =>
     client.post(`/chat/conversations/${conversationId}/messages`, { body }).expect(201);
 
+  /** A message from a partner or customer person, through their portal: `/chat` is for staff. */
+  const sayInPortal = (client: { post: (path: string, body?: object) => request.Test }, portal: string, conversationId: string, body: string) =>
+    client.post(`${portal}/conversations/${conversationId}/messages`, { body }).expect(201);
+
   /** How many notices of `event` were raised for `userId`. Raising is done when the send answers; dispatch is later. */
   const raised = (tenantId: string, userId: string, event: string) =>
     prisma.inTenant(tenantId, (tx) => tx.notification.count({ where: { eventKey: event, subjectId: userId } }));
@@ -232,7 +236,8 @@ describe('chat: notifications', () => {
       const { partner } = await orderRooms(w);
       const marked = () => prisma.inTenant(w.id, (tx) => tx.chatConversation.findUniqueOrThrow({ where: { id: partner.id } }));
 
-      await say(w.castco.person, partner.id, 'Is the casting date firm?');
+      const castcoPortal = `/partner-portal/partners/${w.castco.id}/chat`;
+      await sayInPortal(w.castco.person, castcoPortal, partner.id, 'Is the casting date firm?');
 
       expect(await raised(w.id, w.ownerId, 'chat.unanswered')).toBe(1);
       expect(await stateOf(w.id, partner.id, w.ownerId)).toMatchObject({ following: true, followReason: 'inbox' });
@@ -243,14 +248,14 @@ describe('chat: notifications', () => {
 
       // Nobody follows any more, but the inbox was told and no staff member has written since.
       await setState(w.id, partner.id, w.ownerId, { following: false });
-      await say(w.castco.person, partner.id, 'Hello?');
+      await sayInPortal(w.castco.person, castcoPortal, partner.id, 'Hello?');
       expect(await raised(w.id, w.ownerId, 'chat.unanswered')).toBe(1);
 
       // Staff reply, which clears the mark; unfollowing and another outsider message tell the inbox again.
       await say(w.staff, partner.id, 'Yes, it is firm.');
       expect((await marked()).inboxNotifiedAt).toBeNull();
       await setState(w.id, partner.id, w.ownerId, { following: false });
-      await say(w.castco.person, partner.id, 'Thanks');
+      await sayInPortal(w.castco.person, castcoPortal, partner.id, 'Thanks');
       expect(await raised(w.id, w.ownerId, 'chat.unanswered')).toBe(2);
     });
 
@@ -259,7 +264,7 @@ describe('chat: notifications', () => {
       const { customer } = await orderRooms(w);
       await setState(w.id, customer.id, w.ownerId, { following: true });
 
-      await say(w.buyer, customer.id, 'Where is my order?');
+      await sayInPortal(w.buyer, `/portal/customers/${w.luna}/chat`, customer.id, 'Where is my order?');
 
       expect(await raised(w.id, w.ownerId, 'chat.unanswered')).toBe(0);
     });
@@ -276,10 +281,34 @@ describe('chat: notifications', () => {
       await say(bo.api, direct.id, 'Are you free?');
       await say(bo.api, direct.id, 'Hello?');
 
-      const job = await jobs.queue('notifications').getJob(buildJobId('chat.unread_email', [direct.id, ada.id]));
+      const jobId = buildJobId('chat.unread_email', [direct.id, ada.id]);
+      const job = await jobs.queue('notifications').getJob(jobId);
       expect(job?.opts.delay).toBe(600_000);
       expect(job?.data).toEqual({ tenantId: tenant.id, conversationId: direct.id, userId: ada.id });
       expect(await jobs.queue('notifications').getJob(buildJobId('chat.unread_email', [direct.id, bo.id]))).toBeUndefined();
+    });
+
+    it('pushes the waiting job out to ten minutes after the latest message, and keeps it to one job', async () => {
+      const tenant = await createTestTenant(prisma);
+      createdTenants.push(tenant.id);
+      const ada = await staffMember(tenant.id, 'Ada', 'member');
+      const bo = await staffMember(tenant.id, 'Bo', 'member');
+      const direct = (await ada.api.post('/chat/direct', { user_id: bo.id }).expect(201)).body as ChatConversationView;
+      const queue = jobs.queue('notifications');
+      const jobId = buildJobId('chat.unread_email', [direct.id, ada.id]);
+
+      await say(bo.api, direct.id, 'Are you free?');
+      // Nine minutes pass: the job is nearly due.
+      const waiting = await queue.getJob(jobId);
+      await waiting?.changeDelay(60_000);
+      expect((await queue.getJob(jobId))?.delay).toBe(60_000);
+
+      await say(bo.api, direct.id, 'Hello?');
+
+      const pushed = await queue.getJob(jobId);
+      expect(pushed?.delay).toBe(600_000);
+      expect(await pushed?.isDelayed()).toBe(true);
+      expect(pushed?.id).toBe(waiting?.id);
     });
 
     it('sends one email to an offline person who has not read, none again within the hour, none after reading, none while online', async () => {

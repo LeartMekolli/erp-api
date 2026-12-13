@@ -22,7 +22,8 @@ export function unreadEmailKey(tenantId: string, conversationId: string, userId:
 }
 
 /**
- * Ten minutes after a direct message or a thread reply: tells the person by email, as `chat.unread_message`, when
+ * Ten quiet minutes after the latest direct message or thread reply (each new one pushes the job out, up to 30 minutes
+ * after the first; see `JobsService.enqueueQuiet`): tells the person by email, as `chat.unread_message`, when
  * all of these hold: they still cannot see the newest message as read, they are not connected now, and they have not
  * had one for this conversation in the last hour. Safe to run again: the hour's key is taken only when the email is
  * about to be raised, and given back when raising fails so the retry can send it.
@@ -63,7 +64,7 @@ export class UnreadEmailHandler implements JobHandler<UnreadEmailPayload> {
    */
   private async newestUnread(tenantId: string, conversationId: string, userId: string): Promise<string | null> {
     return this.prisma.inTenant(tenantId, async (tx) => {
-      const viewer = await this.viewers.forUser(tx, tenantId, userId);
+      const viewer = await this.viewers.forConversation(tx, tenantId, userId, conversationId);
       if (!viewer) return null;
       const readable = await tx.chatConversation.findFirst({
         where: { AND: [{ id: conversationId }, await this.access.readableWhere(tx, viewer)] },

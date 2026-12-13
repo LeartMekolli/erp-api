@@ -16,15 +16,41 @@ const PERSON_KINDS = ['direct', 'group'];
 /** Matches nothing: what a viewer who lost their membership reads. */
 const NOTHING: Prisma.ChatConversationWhereInput = { id: { in: [] } };
 
+/** Who reads a conversation: staff ids, and the partner and customer people. Plain data, so it can be passed on after a commit. */
+export interface Readers {
+  staff: string[];
+  outsiders: { userId: string; kind: 'partner' | 'customer' }[];
+}
+
 export type ReadOnlyReason = 'job_ended' | 'left_group' | 'group_closed' | 'person_inactive';
 export interface WriteState {
   read_only: boolean;
   reason: ReadOnlyReason | null;
 }
 
-/** The orders a partner holds a job of: a line's own group, or an assembly part's, in one of `statuses`. */
-function heldBy(partnerId: string, statuses: string[]): Prisma.OrderWhereInput {
-  const group = { is: { assignments: { some: { partnerId, status: { in: statuses } } } } };
+/**
+ * The assignments that make a job a partner's to read about: one it holds (`accepted`) or held once. A job that ended
+ * (`replaced`, `cancelled`) was accepted before. `withdrawn` also happens to an open offer nobody answered, which the
+ * partner never held; the two are told apart by the data: an offer that was answered has `respondedAt`, and a `direct`
+ * or `reassign` job was never an offer. So a withdrawn row counts only with `respondedAt` set or a kind other than `offer`.
+ */
+export function heldJob(partnerId: string): Prisma.JobAssignmentWhereInput {
+  return {
+    partnerId,
+    OR: [
+      { status: { in: ['accepted', 'replaced', 'cancelled'] } },
+      { status: 'withdrawn', OR: [{ respondedAt: { not: null } }, { kind: { not: 'offer' } }] },
+    ],
+  };
+}
+
+/**
+ * The orders a partner holds a job of: a line's own group, or an assembly part's. With `writing` only a job it holds
+ * now (`accepted`); otherwise one it holds or held (`heldJob`).
+ */
+function heldBy(partnerId: string, writing: boolean): Prisma.OrderWhereInput {
+  const assignment = writing ? { partnerId, status: 'accepted' } : heldJob(partnerId);
+  const group = { is: { assignments: { some: assignment } } };
   return { lines: { some: { OR: [{ group }, { parts: { some: { group } } }] } } };
 }
 
@@ -51,7 +77,7 @@ export class ChatAccess {
       return {
         OR: [
           { kind: 'direct', ...member },
-          { kind: 'order_partner', partnerId: viewer.partnerId, order: { is: heldBy(viewer.partnerId, ['accepted', 'replaced']) } },
+          { kind: 'order_partner', partnerId: viewer.partnerId, order: { is: heldBy(viewer.partnerId, false) } },
         ],
       };
     }
@@ -106,34 +132,66 @@ export class ChatAccess {
 
   /** Whether the viewer, who can read `conversation`, may also write in it, and why not. */
   async writeState(tx: Tx, viewer: ChatViewer, conversation: ChatConversation): Promise<WriteState> {
+    return (await this.writeStates(tx, viewer, [conversation])).get(conversation.id) as WriteState;
+  }
+
+  /** `writeState` of several conversations the viewer can read, in at most three queries. */
+  async writeStates(tx: Tx, viewer: ChatViewer, conversations: ChatConversation[]): Promise<Map<string, WriteState>> {
     const writable: WriteState = { read_only: false, reason: null };
     const readOnly = (reason: ReadOnlyReason): WriteState => ({ read_only: true, reason });
+    const result = new Map<string, WriteState>();
 
-    if (conversation.kind === 'group') {
-      if (conversation.closedAt) return readOnly('group_closed');
-      const member = await tx.chatMember.findUnique({
-        where: { conversationId_userId: { conversationId: conversation.id, userId: viewer.userId } },
-        select: { leftAt: true },
+    const groups = conversations.filter((conversation) => conversation.kind === 'group');
+    const directs = conversations.filter((conversation) => conversation.kind === 'direct');
+    const partnerRooms =
+      viewer.kind === 'partner' ? conversations.filter((conversation) => conversation.kind === 'order_partner' && conversation.orderId) : [];
+
+    const mine =
+      groups.length > 0
+        ? new Map(
+            (
+              await tx.chatMember.findMany({
+                where: { conversationId: { in: groups.map((conversation) => conversation.id) }, userId: viewer.userId },
+                select: { conversationId: true, leftAt: true },
+              })
+            ).map((member) => [member.conversationId, member]),
+          )
+        : new Map<string, { leftAt: Date | null }>();
+    const others = new Map<string, string>();
+    if (directs.length > 0) {
+      const members = await tx.chatMember.findMany({
+        where: { conversationId: { in: directs.map((conversation) => conversation.id) }, userId: { not: viewer.userId } },
+        select: { conversationId: true, user: { select: { status: true } } },
       });
-      return !member || member.leftAt ? readOnly('left_group') : writable;
+      for (const member of members) if (!others.has(member.conversationId)) others.set(member.conversationId, member.user.status);
     }
-    if (conversation.kind === 'direct') {
-      const other = await tx.chatMember.findFirst({
-        where: { conversationId: conversation.id, userId: { not: viewer.userId } },
-        select: { user: { select: { status: true } } },
+    const holding = new Set<string>();
+    if (viewer.kind === 'partner' && partnerRooms.length > 0) {
+      const orders = await tx.order.findMany({
+        where: { id: { in: partnerRooms.map((conversation) => conversation.orderId as string) }, ...heldBy(viewer.partnerId, true) },
+        select: { id: true },
       });
-      return other?.user.status === 'active' ? writable : readOnly('person_inactive');
+      for (const order of orders) holding.add(order.id);
     }
-    if (conversation.kind === 'order_partner' && viewer.kind === 'partner' && conversation.orderId) {
-      const holds = await tx.order.count({ where: { id: conversation.orderId, ...heldBy(viewer.partnerId, ['accepted']) } });
-      return holds > 0 ? writable : readOnly('job_ended');
+
+    for (const conversation of conversations) {
+      let state = writable;
+      if (conversation.kind === 'group') {
+        const member = mine.get(conversation.id);
+        state = conversation.closedAt ? readOnly('group_closed') : !member || member.leftAt ? readOnly('left_group') : writable;
+      } else if (conversation.kind === 'direct') {
+        state = others.get(conversation.id) === 'active' ? writable : readOnly('person_inactive');
+      } else if (conversation.kind === 'order_partner' && viewer.kind === 'partner' && conversation.orderId) {
+        state = holding.has(conversation.orderId) ? writable : readOnly('job_ended');
+      }
+      result.set(conversation.id, state);
     }
-    return writable;
+    return result;
   }
 
   /** Active users who can read the conversation now, staff apart from the partner and customer people. */
-  async readers(tx: Tx, conversationId: string): Promise<{ staff: string[]; outsiders: { userId: string; kind: 'partner' | 'customer' }[] }> {
-    const none = { staff: [], outsiders: [] };
+  async readers(tx: Tx, conversationId: string): Promise<Readers> {
+    const none: Readers = { staff: [], outsiders: [] };
     const conversation = await tx.chatConversation.findUnique({ where: { id: conversationId } });
     if (!conversation) return none;
 
@@ -142,10 +200,19 @@ export class ChatAccess {
         where: { conversationId, leftAt: null, user: { status: 'active' } },
         select: { userId: true, user: { select: { kind: true } } },
       });
+      // A partner or customer person reads only while they still belong to a partner or customer.
+      const outsiderIds = members.filter((m) => m.user.kind !== 'staff').map((m) => m.userId);
+      const belonging = new Set(
+        (
+          await tx.organisationMembership.findMany({ where: { userId: { in: outsiderIds } }, select: { userId: true, organisationType: true } })
+        ).map((row) => `${row.userId}:${row.organisationType}`),
+      );
       return {
         staff: members.filter((m) => m.user.kind === 'staff').map((m) => m.userId),
         outsiders: members.flatMap((m) =>
-          m.user.kind === 'partner' || m.user.kind === 'customer' ? [{ userId: m.userId, kind: m.user.kind }] : [],
+          (m.user.kind === 'partner' || m.user.kind === 'customer') && belonging.has(`${m.userId}:${m.user.kind}`)
+            ? [{ userId: m.userId, kind: m.user.kind }]
+            : [],
         ),
       };
     }
@@ -154,7 +221,7 @@ export class ChatAccess {
     if (!conversation.orderId) return { staff, outsiders: [] };
 
     if (conversation.kind === 'order_partner' && conversation.partnerId) {
-      const holds = await tx.order.count({ where: { id: conversation.orderId, ...heldBy(conversation.partnerId, ['accepted', 'replaced']) } });
+      const holds = await tx.order.count({ where: { id: conversation.orderId, ...heldBy(conversation.partnerId, false) } });
       if (holds === 0) return { staff, outsiders: [] };
       const people = await this.people(tx, 'partner', conversation.partnerId);
       return { staff, outsiders: people.map((userId) => ({ userId, kind: 'partner' as const })) };
@@ -190,7 +257,12 @@ export class ChatAccess {
     if (viewer.kind === 'customer') return [];
     if (viewer.kind === 'staff') {
       const people = await tx.user.findMany({
-        where: { id: { not: viewer.userId }, status: 'active', kind: { in: ['staff', 'partner'] } },
+        where: {
+          id: { not: viewer.userId },
+          status: 'active',
+          // A partner person who no longer belongs to any partner is not a contact.
+          OR: [{ kind: 'staff' }, { kind: 'partner', memberships: { some: { organisationType: 'partner' } } }],
+        },
         select: { id: true },
       });
       return people.map((user) => user.id);

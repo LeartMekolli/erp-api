@@ -93,8 +93,13 @@ export class PresenceService {
           told.push(person.id);
           continue;
         }
-        const viewer = await this.viewers.forUser(tx, tenantId, person.id);
-        if (viewer && (await this.access.contacts(tx, viewer)).includes(userId)) told.push(person.id);
+        // A person of several partners has contacts through each; one without a partner any more has none.
+        for (const viewer of await this.viewers.allForUser(tx, tenantId, person.id)) {
+          if ((await this.access.contacts(tx, viewer)).includes(userId)) {
+            told.push(person.id);
+            break;
+          }
+        }
       }
       return told;
     });

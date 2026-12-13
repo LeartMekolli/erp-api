@@ -368,9 +368,14 @@ describe('chat: partner and customer routes', () => {
     await w.staff.get(`${partnerBase()}/conversations`).expect(403);
     await w.staff.get(`${portalBase()}/conversations`).expect(403);
     await castco().get(`/partner-portal/partners/${w.metalworks.id}/chat/conversations`).expect(404);
-    // The staff routes answer the person's own view.
-    const own = (await castco().get('/chat/conversations').expect(200)).body;
-    expect(own.data.every((row: ChatConversationView) => row.order === null)).toBe(true);
+    // The `/chat` routes are for staff: partner and customer people get a 403, as on any other staff route.
+    await castco().get('/chat/conversations').expect(403);
+    await castco().post(`/chat/conversations/${partnerRoom.id}/messages`, { body: 'Through the staff route' }).expect(403);
+    // A customer viewer, who may not write in the portal, may not through `/chat` either.
+    const viewer = await w.person(w.id, 'customer', w.luna, 'viewer');
+    await viewer.get('/chat/conversations').expect(403);
+    await viewer.post(`/chat/conversations/${customerRoom.id}/messages`, { body: 'Through the staff route' }).expect(403);
+    await buyer().get('/chat/conversations').expect(403);
     // A fresh person who is nobody's member has nothing.
     const loner = await createTestUser(prisma, w.id, { roles: [] });
     await api(await tokenOf(w.id, loner.id)).get(`${partnerBase()}/conversations`).expect(403);

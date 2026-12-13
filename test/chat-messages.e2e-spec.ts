@@ -34,13 +34,17 @@ describe('chat: messages', () => {
   const runMetal = `testmetal_${randomBytes(4).toString('hex')}`;
 
   const http = () => request(app.getHttpServer());
-  const api = (token: string) => ({
-    get: (path: string) => http().get(path).set('Authorization', `Bearer ${token}`),
-    post: (path: string, body: object = {}) => http().post(path).set('Authorization', `Bearer ${token}`).send(body),
-    put: (path: string, body: object) => http().put(path).set('Authorization', `Bearer ${token}`).send(body),
-    patch: (path: string, body: object) => http().patch(path).set('Authorization', `Bearer ${token}`).send(body),
-    delete: (path: string) => http().delete(path).set('Authorization', `Bearer ${token}`),
-  });
+  // `/chat/...` is for staff. With `portal` (a partner's `/partner-portal/partners/:id/chat`), the same path goes to that portal.
+  const api = (token: string, portal = '') => {
+    const at = (path: string) => (portal ? portal + path.slice('/chat'.length) : path);
+    return {
+      get: (path: string) => http().get(at(path)).set('Authorization', `Bearer ${token}`),
+      post: (path: string, body: object = {}) => http().post(at(path)).set('Authorization', `Bearer ${token}`).send(body),
+      put: (path: string, body: object) => http().put(at(path)).set('Authorization', `Bearer ${token}`).send(body),
+      patch: (path: string, body: object) => http().patch(at(path)).set('Authorization', `Bearer ${token}`).send(body),
+      delete: (path: string) => http().delete(at(path)).set('Authorization', `Bearer ${token}`),
+    };
+  };
   type Api = ReturnType<typeof api>;
   const tokenOf = async (tenantId: string, userId: string) => (await tokens.issueForUser(tenantId, userId)).accessToken;
   const workspace = () => orderWorkspace(prisma, tokens, api, { runMetal, createdTenants });
@@ -60,7 +64,8 @@ describe('chat: messages', () => {
   const person = async (w: OrderWorkspace, organisationType: 'partner' | 'customer', organisationId: string) => {
     const id = await personId(w, organisationType, organisationId);
     const token = await tokenOf(w.id, id);
-    return { id, token, api: api(token) };
+    const portal = organisationType === 'partner' ? `/partner-portal/partners/${organisationId}/chat` : `/portal/customers/${organisationId}/chat`;
+    return { id, token, api: api(token, portal) };
   };
 
   const roomsOf = async (w: OrderWorkspace, order: Order) =>
@@ -236,6 +241,22 @@ describe('chat: messages', () => {
 
       const unknown = await send(a, first.team.id, { body: `<#order:${randomUUID()}>` }).expect(400);
       expect(paths(unknown)).toEqual(['body']);
+    });
+
+    it("refuses an order of another customer in a customer's room, naming the token, and allows it in the team room", async () => {
+      const w = await workspace();
+      const first = await orderRooms(w);
+      const foreign = await w.placed();
+      const a = await owner(w);
+      const otherCustomer = ((await w.staff.post('/customers', { name: 'Other Jewels' }).expect(201)).body as { id: string }).id;
+      await prisma.inTenant(w.id, (tx) => tx.order.update({ where: { id: foreign.id }, data: { customerId: otherCustomer } }));
+
+      const refused = await send(a, first.customer.id, { body: `Compare with <#order:${foreign.id}>` }).expect(400);
+      expect(paths(refused)).toEqual(['body']);
+      expect(problem(refused).errors?.[0].message).toContain(`<#order:${foreign.id}>`);
+
+      await send(a, first.customer.id, { body: `This is <#order:${first.order.id}>` }).expect(201);
+      await send(a, first.team.id, { body: `Staff only: <#order:${foreign.id}>` }).expect(201);
     });
   });
 

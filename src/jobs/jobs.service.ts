@@ -2,6 +2,7 @@ import { Inject, Injectable, OnModuleDestroy } from '@nestjs/common';
 import { Queue } from 'bullmq';
 import type Redis from 'ioredis';
 import { ConfigService } from '../config/config.service';
+import { quietDelay } from './quiet-delay';
 import { closeSharedClient, createSharedClient } from './redis-connections';
 import {
   buildJobId,
@@ -62,6 +63,29 @@ export class JobsService implements OnModuleDestroy {
       removeOnFail: { age: FAILED_JOB_RETENTION_SECONDS },
       ...(options.delayMs ? { delay: options.delayMs } : {}),
     });
+  }
+
+  /**
+   * Like `enqueue` with a delay, but for work that waits for a quiet period: every call pushes the waiting job out to
+   * `quietMs` from now, never past `maxWaitMs` after the job was first queued. A job already running, or one that
+   * moved while it was being pushed, is left as it is (the same no-op a repeated `enqueue` is).
+   */
+  async enqueueQuiet<N extends JobName>(name: N, payload: JobPayload<N>, options: { quietMs: number; maxWaitMs: number }): Promise<void> {
+    const definition = this.registry.jobs[name];
+    if (!definition) {
+      throw new Error(`Unknown job ${name}`);
+    }
+    const data: unknown = definition.payload.parse(payload);
+    const existing = await this.queues[definition.queue].getJob(buildJobId(name, definition.jobId(data)));
+    if (existing && (await existing.isDelayed())) {
+      try {
+        await existing.changeDelay(quietDelay(existing.timestamp, Date.now(), options.quietMs, options.maxWaitMs));
+        return;
+      } catch {
+        // Taken by a worker just now: fall through; the add below keeps the one job.
+      }
+    }
+    await this.enqueue(name, payload, { delayMs: options.quietMs });
   }
 
   /**

@@ -7,6 +7,7 @@ import type { EventVariables } from '../notifications/catalogue';
 import { NotificationsService } from '../notifications/notifications.service';
 import { chatLink } from '../notifications/web-links';
 import { ChatAccess } from './chat-access';
+import type { Readers } from './chat-access';
 import type { ChatConversationView } from './chat-response';
 import type { ChatViewer } from './chat-viewer';
 import { ChatViewers } from './chat-viewers';
@@ -18,8 +19,10 @@ type Tx = Prisma.TransactionClient;
 type ChatEventKey = 'chat.mentioned' | 'chat.unanswered' | 'chat.unread_message';
 type Variables = EventVariables<'chat.mentioned'>;
 
-/** How long after a direct message or a thread reply the unread email is considered. */
+/** The quiet period: the unread email is considered this long after the latest unread message. */
 export const UNREAD_EMAIL_DELAY_MS = 600_000;
+/** A busy conversation still emails: never later than this after the first unread message. */
+export const UNREAD_EMAIL_MAX_WAIT_MS = 1_800_000;
 
 const OUTSIDER_ROOMS = ['order_partner', 'order_customer'];
 const ORDER_ROOMS = ['order_team', 'order_partner', 'order_customer'];
@@ -86,13 +89,13 @@ export class ChatNotifier {
    *   notifies the staff who read it and hold `chat.inbox`, makes them follow it (reason `inbox`) and marks the inbox told.
    * - A direct message, and a thread reply for the people following the thread, queue the unread email.
    */
-  async afterSend(tenantId: string, messageId: string): Promise<void> {
+  async afterSend(tenantId: string, messageId: string, known?: Readers): Promise<void> {
     const plan = await this.prisma.inTenant(tenantId, async (tx) => {
       const context = await this.context(tx, tenantId, messageId);
       if (!context) return null;
       const { conversation, authorId } = context;
 
-      const readers = await this.access.readers(tx, conversation.id);
+      const readers = known ?? (await this.access.readers(tx, conversation.id));
       const outsiderIds = new Set(readers.outsiders.map((reader) => reader.userId));
       const readerIds = new Set([...readers.staff, ...outsiderIds]);
       const states = new Map((await tx.chatUserState.findMany({ where: { conversationId: conversation.id } })).map((state) => [state.userId, state]));
@@ -165,7 +168,11 @@ export class ChatNotifier {
     await this.raiseAll(tenantId, plan.notices);
     for (const userId of plan.unreadEmails) {
       try {
-        await this.jobs.enqueue('chat.unread_email', { tenantId, conversationId: plan.conversationId, userId }, { delayMs: UNREAD_EMAIL_DELAY_MS });
+        await this.jobs.enqueueQuiet(
+          'chat.unread_email',
+          { tenantId, conversationId: plan.conversationId, userId },
+          { quietMs: UNREAD_EMAIL_DELAY_MS, maxWaitMs: UNREAD_EMAIL_MAX_WAIT_MS },
+        );
       } catch (error) {
         this.logger.warn(`Could not queue the unread email for ${userId}: ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -231,8 +238,14 @@ export class ChatNotifier {
   /** Each wanted notice with the recipient's own label and link. A person who cannot read the conversation, or has no link, gets none. */
   private async notices(tx: Tx, context: Context, wanted: { event: ChatEventKey; recipientId: string }[]): Promise<Notice[]> {
     const notices: Notice[] = [];
+    const viewerOf = await this.viewers.forConversationMany(
+      tx,
+      context.tenantId,
+      wanted.map((notice) => notice.recipientId),
+      context.conversation.id,
+    );
     for (const { event, recipientId } of wanted) {
-      const viewer = await this.viewers.forUser(tx, context.tenantId, recipientId);
+      const viewer = viewerOf.get(recipientId);
       if (!viewer) continue;
       const view = (await this.conversations.viewsByIds(tx, viewer, [context.conversation.id])).get(context.conversation.id);
       if (!view) continue;

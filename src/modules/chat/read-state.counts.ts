@@ -7,6 +7,7 @@ import type { ChatViewer } from './chat-viewer';
 type Tx = Prisma.TransactionClient;
 
 const OUTSIDER_ROOMS: string[] = ['order_partner', 'order_customer'];
+const ORDER_ROOM_KINDS: string[] = ['order_team', 'order_partner', 'order_customer'];
 
 export interface ConversationCounts {
   unread: number;
@@ -187,16 +188,186 @@ export class ReadStateService {
   }
 
   /**
+   * `totals` for many people at once, with the same result for each. Staff are counted together, grouped by person, in
+   * six queries however many there are (the lists they follow, their pointers, then one count each for unread
+   * messages, mentions and threads, and the inbox); a partner or customer person, of whom there are few in any
+   * conversation, is counted one by one.
+   */
+  async totalsFor(tx: Tx, viewers: ChatViewer[]): Promise<Map<string, UnreadTotals>> {
+    const result = new Map<string, UnreadTotals>();
+    const staff = viewers.filter((viewer) => viewer.kind === 'staff');
+    for (const viewer of viewers) if (viewer.kind !== 'staff') result.set(viewer.userId, await this.totals(tx, viewer));
+    if (staff.length === 0) return result;
+
+    const userIds = staff.map((viewer) => viewer.userId);
+    const readsOrders = new Set(staff.filter((viewer) => viewer.permissions.has('order.read')).map((viewer) => viewer.userId));
+
+    // What each person lists (`ChatAccess.listedWhere` for staff): their direct and group conversations, and the order ones they follow.
+    interface Listed {
+      kind: string;
+      unansweredSince: Date | null;
+      quiet: boolean;
+    }
+    const members = await tx.chatMember.findMany({
+      where: { userId: { in: userIds }, leftAt: null, conversation: { is: { kind: { in: ['direct', 'group'] } } } },
+      select: { userId: true, conversationId: true, conversation: { select: { kind: true, unansweredSince: true } } },
+    });
+    const states = await tx.chatUserState.findMany({
+      where: {
+        userId: { in: userIds },
+        OR: [{ following: true, conversation: { is: { kind: { in: ORDER_ROOM_KINDS } } } }, { conversationId: { in: members.map((member) => member.conversationId) } }],
+      },
+      select: {
+        userId: true,
+        conversationId: true,
+        following: true,
+        mutedUntil: true,
+        archivedAt: true,
+        conversation: { select: { kind: true, unansweredSince: true } },
+      },
+    });
+    const now = new Date();
+    const quietOf = (state: { mutedUntil: Date | null; archivedAt: Date | null } | undefined) =>
+      Boolean(state?.archivedAt) || Boolean(state?.mutedUntil && state.mutedUntil > now);
+    const stateOf = new Map(states.map((state) => [`${state.userId}:${state.conversationId}`, state]));
+
+    const listed = new Map<string, Map<string, Listed>>(userIds.map((id) => [id, new Map()]));
+    for (const member of members) {
+      listed.get(member.userId)?.set(member.conversationId, {
+        kind: member.conversation.kind,
+        unansweredSince: member.conversation.unansweredSince,
+        quiet: quietOf(stateOf.get(`${member.userId}:${member.conversationId}`)),
+      });
+    }
+    for (const state of states) {
+      if (!state.following || !ORDER_ROOM_KINDS.includes(state.conversation.kind) || !readsOrders.has(state.userId)) continue;
+      listed.get(state.userId)?.set(state.conversationId, { kind: state.conversation.kind, unansweredSince: state.conversation.unansweredSince, quiet: quietOf(state) });
+    }
+
+    const pairUsers: string[] = [];
+    const pairConversations: string[] = [];
+    // The pairs that are not muted or archived: only they add messages and threads to the totals.
+    const activePairUsers: string[] = [];
+    const activePairConversations: string[] = [];
+    for (const [userId, rows] of listed) {
+      for (const [conversationId, row] of rows) {
+        pairUsers.push(userId);
+        pairConversations.push(conversationId);
+        if (!row.quiet) {
+          activePairUsers.push(userId);
+          activePairConversations.push(conversationId);
+        }
+      }
+    }
+
+    const messages = new Map<string, { conversations: number; messages: number }>();
+    const mentions = new Map<string, number>();
+    const threads = new Map<string, number>();
+    if (pairUsers.length > 0) {
+      const unreadRows = await tx.$queryRaw<{ user_id: string; conversation_id: string; unread: number }[]>(Prisma.sql`
+        SELECT p.user_id, m.conversation_id, count(*)::int AS unread
+        FROM unnest(${pairUsers}::uuid[], ${pairConversations}::uuid[]) AS p(user_id, conversation_id)
+        JOIN chat_message m ON m.conversation_id = p.conversation_id
+        LEFT JOIN chat_user_state s ON s.conversation_id = p.conversation_id AND s.user_id = p.user_id
+        LEFT JOIN chat_member c ON c.conversation_id = p.conversation_id AND c.user_id = p.user_id
+        WHERE m.thread_root_id IS NULL
+          AND m.kind = 'user'
+          AND m.deleted_at IS NULL
+          AND m.author_user_id IS DISTINCT FROM p.user_id
+          AND (s.last_read_message_id IS NULL OR m.id > s.last_read_message_id)
+          AND (c.left_at IS NULL OR m.created_at <= c.left_at)
+        GROUP BY p.user_id, m.conversation_id
+      `);
+      const active = new Set(activePairUsers.map((userId, index) => `${userId}:${activePairConversations[index]}`));
+      for (const row of unreadRows) {
+        if (!active.has(`${row.user_id}:${row.conversation_id}`) || row.unread === 0) continue;
+        const entry = messages.get(row.user_id) ?? { conversations: 0, messages: 0 };
+        entry.conversations += 1;
+        entry.messages += row.unread;
+        messages.set(row.user_id, entry);
+      }
+
+      const mentionRows = await tx.$queryRaw<{ user_id: string; mentions: number }[]>(Prisma.sql`
+        SELECT p.user_id, count(*)::int AS mentions
+        FROM unnest(${pairUsers}::uuid[], ${pairConversations}::uuid[]) AS p(user_id, conversation_id)
+        JOIN chat_message m ON m.conversation_id = p.conversation_id
+        LEFT JOIN chat_user_state s ON s.conversation_id = p.conversation_id AND s.user_id = p.user_id
+        LEFT JOIN chat_thread_state t ON t.root_message_id = m.thread_root_id AND t.user_id = p.user_id
+        LEFT JOIN chat_member c ON c.conversation_id = p.conversation_id AND c.user_id = p.user_id
+        WHERE m.kind = 'user'
+          AND m.deleted_at IS NULL
+          AND m.author_user_id IS DISTINCT FROM p.user_id
+          AND (m.mentions_everyone OR EXISTS (
+            SELECT 1 FROM chat_mention x WHERE x.message_id = m.id AND x.user_id = p.user_id
+          ))
+          AND (
+            (m.thread_root_id IS NULL AND (s.last_read_message_id IS NULL OR m.id > s.last_read_message_id))
+            OR (m.thread_root_id IS NOT NULL AND (t.last_read_message_id IS NULL OR m.id > t.last_read_message_id))
+          )
+          AND (c.left_at IS NULL OR m.created_at <= c.left_at)
+        GROUP BY p.user_id
+      `);
+      for (const row of mentionRows) mentions.set(row.user_id, row.mentions);
+    }
+    if (activePairUsers.length > 0) {
+      const threadRows = await tx.$queryRaw<{ user_id: string; unread: number }[]>(Prisma.sql`
+        SELECT p.user_id, count(*)::int AS unread
+        FROM unnest(${activePairUsers}::uuid[], ${activePairConversations}::uuid[]) AS p(user_id, conversation_id)
+        JOIN chat_message r ON r.conversation_id = p.conversation_id
+        JOIN chat_thread_state t ON t.root_message_id = r.thread_root_id AND t.user_id = p.user_id AND t.following
+        LEFT JOIN chat_member c ON c.conversation_id = p.conversation_id AND c.user_id = p.user_id
+        WHERE r.thread_root_id IS NOT NULL
+          AND r.kind = 'user'
+          AND r.deleted_at IS NULL
+          AND r.author_user_id IS DISTINCT FROM p.user_id
+          AND (t.last_read_message_id IS NULL OR r.id > t.last_read_message_id)
+          AND (c.left_at IS NULL OR r.created_at <= c.left_at)
+        GROUP BY p.user_id
+      `);
+      for (const row of threadRows) threads.set(row.user_id, row.unread);
+    }
+
+    // The inbox is the same for everyone who may read orders: every customer or partner room waiting for staff.
+    const inboxHolders = staff.filter((viewer) => viewer.permissions.has('chat.inbox') && viewer.permissions.has('order.read'));
+    const unanswered =
+      inboxHolders.length > 0 ? await tx.chatConversation.count({ where: { kind: { in: OUTSIDER_ROOMS }, unansweredSince: { not: null } } }) : 0;
+    const inbox = new Set(inboxHolders.map((viewer) => viewer.userId));
+
+    for (const viewer of staff) {
+      const rows = [...(listed.get(viewer.userId)?.values() ?? [])];
+      result.set(viewer.userId, {
+        conversations: messages.get(viewer.userId)?.conversations ?? 0,
+        messages: messages.get(viewer.userId)?.messages ?? 0,
+        mentions: mentions.get(viewer.userId) ?? 0,
+        threads: threads.get(viewer.userId) ?? 0,
+        unanswered: inbox.has(viewer.userId) ? unanswered : 0,
+        waiting: rows.filter((row) => OUTSIDER_ROOMS.includes(row.kind) && row.unansweredSince !== null).length,
+      });
+    }
+    return result;
+  }
+
+  /**
    * How many current readers have read each message, the author left out: a main-timeline message by the readers'
    * conversation pointer, a thread reply by their thread pointer. Messages with no live user text count 0.
    */
-  async seenCounts(tx: Tx, rows: { id: string; conversationId: string; kind: string; authorUserId: string | null; deletedAt: Date | null; threadRootId: string | null }[]): Promise<Map<string, number>> {
+  async seenCounts(
+    tx: Tx,
+    rows: { id: string; conversationId: string; kind: string; authorUserId: string | null; deletedAt: Date | null; threadRootId: string | null }[],
+    known?: ReadonlyMap<string, ReadonlySet<string>>,
+  ): Promise<Map<string, number>> {
     const result = new Map<string, number>();
     const live = rows.filter((row) => row.kind === 'user' && !row.deletedAt);
     if (live.length === 0) return result;
 
-    const readers = new Map<string, Set<string>>();
+    // Readers the caller already has are not looked up again.
+    const readers = new Map<string, ReadonlySet<string>>();
     for (const conversationId of new Set(live.map((row) => row.conversationId))) {
+      const given = known?.get(conversationId);
+      if (given) {
+        readers.set(conversationId, given);
+        continue;
+      }
       const list = await this.access.readers(tx, conversationId);
       readers.set(conversationId, new Set([...list.staff, ...list.outsiders.map((reader) => reader.userId)]));
     }

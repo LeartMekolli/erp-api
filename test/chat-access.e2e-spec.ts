@@ -147,6 +147,28 @@ describe('chat: access', () => {
     await expect(writable(w, metalworks, castcoRoom.id)).rejects.toMatchObject({ status: 404 });
   });
 
+  it('a partner whose accepted job was cancelled or withdrawn keeps reading but cannot write; a never-held withdrawn offer reads nothing', async () => {
+    const w = await workspace();
+    const order = await w.placed();
+    const castco = await partnerViewer(w, w.castco.id);
+    const room = await roomOf(w, order.id, 'order_partner', w.castco.id);
+    const setAssignment = (data: { status?: string; respondedAt?: Date | null }) =>
+      prisma.inTenant(w.id, (tx) => tx.jobAssignment.updateMany({ where: { partnerId: w.castco.id, groupId: order.lines[0].group_id }, data }));
+
+    // Cancelled with its order line: held once.
+    await setAssignment({ status: 'cancelled' });
+    expect(await readable(w, castco, order.id)).toEqual([`order_partner:${w.castco.id}`]);
+    await expect(writable(w, castco, room.id)).rejects.toMatchObject({ status: 409, response: { code: 'conversation_read_only', reason: 'job_ended' } });
+
+    // Withdrawn from an accepted offer (it was answered, so it has `respondedAt`): held once.
+    await setAssignment({ status: 'withdrawn' });
+    expect(await readable(w, castco, order.id)).toEqual([`order_partner:${w.castco.id}`]);
+
+    // Withdrawn while still an unanswered offer: never held.
+    await setAssignment({ status: 'withdrawn', respondedAt: null });
+    expect(await readable(w, castco, order.id)).toEqual([]);
+  });
+
   it("a customer's buyer reads only the customer conversation, and nothing once the customer is disabled", async () => {
     const w = await workspace();
     const order = await w.placed();

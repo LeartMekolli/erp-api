@@ -52,8 +52,8 @@ const idParam = new ZodValidationPipe(z.uuid());
 const emojiParam = new ZodValidationPipe(emojiSchema);
 const readOnly = { status: 409, schema: conversationReadOnlyResponseSchema };
 
-/** The staff list, without the unanswered inbox, which is for staff. */
-const partnerListQuerySchema = conversationListQuerySchema.omit({ unanswered: true });
+/** The staff list, without the unanswered inbox (for staff) and `order_id`, which would let a partner probe order ids. */
+const partnerListQuerySchema = conversationListQuerySchema.omit({ unanswered: true, order_id: true });
 type PartnerListQuery = z.infer<typeof partnerListQuerySchema>;
 
 const PRIVACY =

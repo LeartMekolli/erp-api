@@ -15,7 +15,7 @@ import type { ChatConversationView } from '../src/modules/chat/chat-response';
 import { ChatPublisher } from '../src/modules/chat/chat-publisher.service';
 import { AccessTokenService } from '../src/modules/identity/access-token.service';
 import { measuredDesign } from './catalog-fixtures';
-import { deleteTestTenants } from './factories';
+import { createTestUser, deleteTestTenants } from './factories';
 import { orderWorkspace } from './order-fixtures';
 import type { Order, OrderWorkspace } from './order-fixtures';
 import { waitFor } from './wait-for';
@@ -180,17 +180,118 @@ describe('chat: job hand-over events', () => {
       .expect(201);
   });
 
-  it('takes the conversation away from the partner whose accepted job is cancelled with its order line', async () => {
+  it('leaves the partner whose accepted job is cancelled with its order line reading, read-only', async () => {
     const order = await w.placed();
     const room = await roomOf(order.id, w.castco.id);
     const castco = await connect(castcoUser);
 
     await w.staff.post(`/orders/${order.id}/cancel`, { reason: 'Customer phoned', refund: { amount: '0.00' } }).expect(200);
 
-    // A cancelled job is not held, so the partner can no longer read the room: it is removed, not left read-only.
-    const removed = await waitFor(async () => castco.events.find((e) => e.type === 'conversation.removed' && e.conversation_id === room.id));
-    expect(removed.data).toEqual({});
+    // A job that ended was held once: the partner keeps reading but can no longer write.
+    const left = await view(castco, 'conversation.updated', room.id);
+    expect(left).toMatchObject({ id: room.id, order: null, read_only: true, read_only_reason: 'job_ended' });
+    expect(castco.events.filter((e) => e.type === 'conversation.removed' && e.conversation_id === room.id)).toEqual([]);
     expectNoOrder(castco.events, order);
+
+    const base = `/partner-portal/partners/${w.castco.id}/chat/conversations/${room.id}`;
+    await w.castco.person.get(base).expect(200);
+    await w.castco.person.get(`${base}/messages`).expect(200);
+    const blocked = await w.castco.person.post(`${base}/messages`, { body: 'Anything left?' }).expect(409);
+    expect(blocked.body).toMatchObject({ code: 'conversation_read_only', reason: 'job_ended' });
+  });
+
+  /** A partner person belonging to each of `partnerIds`, signed in. */
+  const partnerPerson = async (partnerIds: string[]) => {
+    const user = await createTestUser(prisma, w.id, { roles: [] });
+    await prisma.inTenant(w.id, async (tx) => {
+      await tx.user.update({ where: { id: user.id }, data: { kind: 'partner' } });
+      for (const organisationId of partnerIds) {
+        await tx.organisationMembership.create({ data: { userId: user.id, organisationType: 'partner', organisationId, role: 'member' } });
+      }
+    });
+    return user.id;
+  };
+
+  it('judges a person of two partners by the partner that owns the room', async () => {
+    const both = await partnerPerson([w.castco.id, w.metalworks.id]);
+    const order = await w.placed({ inHouse: true });
+    const group = order.lines[0].group_id;
+    const person = await connect(both);
+
+    await w.staff.post(`/partners/jobs/${group}/offer`, { partner_id: w.metalworks.id }).expect(201);
+    await w.metalworks.person.post(`/partner-portal/partners/${w.metalworks.id}/jobs/${group}/accept`).expect(200);
+
+    // MetalWorks holds the job: its room is writable for this person, though CastCo is their oldest partner and holds nothing.
+    const room = await roomOf(order.id, w.metalworks.id);
+    const conversation = await view(person, 'conversation.created', room.id);
+    expect(conversation).toMatchObject({ id: room.id, kind: 'order_partner', order: null, read_only: false, read_only_reason: null });
+
+    await w.staff.post(`/chat/conversations/${room.id}/messages`, { body: 'Please confirm the date' }).expect(201);
+    await waitFor(async () => person.events.find((e) => e.type === 'message.created' && e.conversation_id === room.id));
+    await w.metalworks.person
+      .post(`/partner-portal/partners/${w.metalworks.id}/chat/conversations/${room.id}/messages`, { body: 'Confirmed' })
+      .expect(201);
+    expectNoOrder(person.events, order);
+  });
+
+  it('stops live events for a partner person who was removed from their partner', async () => {
+    const removed = await partnerPerson([w.castco.id]);
+    const direct = await w.staff.post('/chat/direct', { user_id: removed }).expect(201);
+    const message = await w.staff.post(`/chat/conversations/${direct.body.id}/messages`, { body: 'Hello' }).expect(201);
+    const person = await connect(removed);
+    await settled(person);
+
+    await prisma.inTenant(w.id, (tx) => tx.organisationMembership.deleteMany({ where: { userId: removed } }));
+    await w.staff.put(`/chat/messages/${message.body.id}/reactions/${encodeURIComponent('👍')}`, {}).expect(204);
+
+    // The marker arrives after anything the reaction would have sent them.
+    await settled(person);
+    expect(person.events.filter((e) => e.type === 'reaction.changed')).toEqual([]);
+  });
+
+  it('sends conversation.updated, not a second created, when a partner takes another job of the same order', async () => {
+    const [first, second] = [await w.quoted(), await w.quoted()];
+    const order = (
+      await w.staff
+        .post('/orders', { customer_id: w.luna, lines: [{ quote_id: first }, { quote_id: second }], address: ADDRESS, shipping_method: 'courier' })
+        .expect(201)
+    ).body as Order;
+    await w.pay(order);
+    const [one, two] = order.lines.map((line) => line.group_id);
+    const castco = await connect(castcoUser);
+
+    await w.staff.post(`/partners/jobs/${one}/offer`, { partner_id: w.castco.id }).expect(201);
+    await w.castco.person.post(`/partner-portal/partners/${w.castco.id}/jobs/${one}/accept`).expect(200);
+    const room = await roomOf(order.id, w.castco.id);
+    await view(castco, 'conversation.created', room.id);
+
+    await w.staff.post(`/partners/jobs/${two}/offer`, { partner_id: w.castco.id }).expect(201);
+    await w.castco.person.post(`/partner-portal/partners/${w.castco.id}/jobs/${two}/accept`).expect(200);
+    const updated = await view(castco, 'conversation.updated', room.id);
+    expect((updated.jobs ?? []).map((job) => job.group_id).sort()).toEqual([one, two].sort());
+
+    await settled(castco);
+    expect(castco.events.filter((e) => e.type === 'conversation.created' && e.conversation_id === room.id)).toHaveLength(1);
+    expectNoOrder(castco.events, order);
+  });
+
+  it('opens the customer conversation live for the customer people when an order is placed, and for nobody of a partner', async () => {
+    const buyerId = (
+      await prisma.inTenant(w.id, (tx) =>
+        tx.organisationMembership.findFirstOrThrow({ where: { organisationType: 'customer', organisationId: w.luna }, select: { userId: true } }),
+      )
+    ).userId;
+    const buyer = await connect(buyerId);
+    const castco = await connect(castcoUser);
+
+    const order = await w.placed({ unpaid: true });
+    const room = await prisma.inTenant(w.id, (tx) => tx.chatConversation.findFirstOrThrow({ where: { kind: 'order_customer', orderId: order.id } }));
+
+    const conversation = await view(buyer, 'conversation.created', room.id);
+    expect(conversation).toMatchObject({ id: room.id, kind: 'order_customer', order: expect.objectContaining({ id: order.id }) });
+
+    await settled(castco);
+    expect(castco.events.filter((e) => e.type === 'conversation.created')).toEqual([]);
   });
 
   it('opens the conversation for a workshop the customer picked, with no offer', async () => {

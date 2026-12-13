@@ -55,32 +55,53 @@ export class ChatSearchService {
     if (viewer.kind === 'partner' && query.order_id) return empty;
 
     return this.prisma.inTenant(viewer.tenantId, async (tx) => {
-      const readable = await this.access.readableWhere(tx, viewer);
-      const conversations = await tx.chatConversation.findMany({
-        where: {
-          AND: [readable, query.conversation_id ? { id: query.conversation_id } : {}, query.order_id ? { orderId: query.order_id } : {}],
-        },
-        select: { id: true },
-      });
-      if (conversations.length === 0) return empty;
+      // Staff: the scope is SQL (it can be every order conversation of the workspace, too many to pass as ids). A
+      // group the viewer left is readable up to the time they left, so its messages are cut there.
+      // Partner and customer people: their conversations are few, so the readable ids are listed first.
+      let scope: Prisma.Sql;
+      if (viewer.kind === 'staff') {
+        const rules: Prisma.Sql[] = [
+          Prisma.sql`(c.kind IN ('direct', 'group') AND cm.user_id IS NOT NULL)`,
+        ];
+        if (viewer.permissions.has('order.read')) rules.push(Prisma.sql`c.kind IN ('order_team', 'order_partner', 'order_customer')`);
+        const narrowing: Prisma.Sql[] = [];
+        if (query.conversation_id) narrowing.push(Prisma.sql`m.conversation_id = ${query.conversation_id}::uuid`);
+        if (query.order_id) narrowing.push(Prisma.sql`c.order_id = ${query.order_id}::uuid`);
+        scope = Prisma.join(
+          [Prisma.sql`(${Prisma.join(rules, ' OR ')})`, Prisma.sql`(cm.left_at IS NULL OR m.created_at <= cm.left_at)`, ...narrowing],
+          ' AND ',
+        );
+      } else {
+        const readable = await this.access.readableWhere(tx, viewer);
+        const conversations = await tx.chatConversation.findMany({
+          where: {
+            AND: [readable, query.conversation_id ? { id: query.conversation_id } : {}, query.order_id ? { orderId: query.order_id } : {}],
+          },
+          select: { id: true },
+        });
+        if (conversations.length === 0) return empty;
+        const cuts = await tx.chatMember.findMany({
+          where: { userId: viewer.userId, leftAt: { not: null }, conversationId: { in: conversations.map((row) => row.id) } },
+          select: { conversationId: true, leftAt: true },
+        });
+        const cutIds = new Set(cuts.map((cut) => cut.conversationId));
+        const open = conversations.map((row) => row.id).filter((id) => !cutIds.has(id));
+        scope = Prisma.join(
+          [
+            Prisma.sql`m.conversation_id = ANY(${open}::uuid[])`,
+            ...cuts.flatMap((cut) =>
+              cut.leftAt ? [Prisma.sql`(m.conversation_id = ${cut.conversationId}::uuid AND m.created_at <= ${cut.leftAt.toISOString()}::timestamp)`] : [],
+            ),
+          ],
+          ' OR ',
+        );
+      }
 
-      // A group the viewer left is readable up to the time they left, so its messages are cut there.
-      const cuts = await tx.chatMember.findMany({
-        where: { userId: viewer.userId, leftAt: { not: null }, conversationId: { in: conversations.map((row) => row.id) } },
-        select: { conversationId: true, leftAt: true },
-      });
-      const cutIds = new Set(cuts.map((cut) => cut.conversationId));
-      const open = conversations.map((row) => row.id).filter((id) => !cutIds.has(id));
-      const scope = Prisma.join(
-        [
-          Prisma.sql`m.conversation_id = ANY(${open}::uuid[])`,
-          ...cuts.flatMap((cut) =>
-            cut.leftAt ? [Prisma.sql`(m.conversation_id = ${cut.conversationId}::uuid AND m.created_at <= ${cut.leftAt.toISOString()}::timestamp)`] : [],
-          ),
-        ],
-        ' OR ',
-      );
-
+      const from =
+        viewer.kind === 'staff'
+          ? Prisma.sql`JOIN chat_conversation c ON c.id = m.conversation_id
+        LEFT JOIN chat_member cm ON cm.conversation_id = m.conversation_id AND cm.user_id = ${viewer.userId}::uuid`
+          : Prisma.empty;
       const redact = viewer.kind === 'partner';
       const text = redact ? Prisma.sql`regexp_replace(m.body, ${ORDER_TOKEN}::text, '<#order>', 'g')` : Prisma.sql`m.body`;
       const tsquery = Prisma.sql`plainto_tsquery('simple', ${query.q}::text)`;
@@ -108,6 +129,7 @@ export class ChatSearchService {
       const found = await tx.$queryRaw<Found[]>(Prisma.sql`
         SELECT m.id, ts_headline('simple', ${text}, ${tsquery}, ${HEADLINE}::text) AS snippet
         FROM chat_message m
+        ${from}
         WHERE ${Prisma.join(conditions, ' AND ')}
         ORDER BY m.id DESC
         LIMIT ${query.limit + 1}

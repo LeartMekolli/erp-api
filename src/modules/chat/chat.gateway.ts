@@ -200,17 +200,17 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, On
     const { tenantId, userId } = socket.data as SocketIdentity;
     const conversationId = parsed.data.conversation_id;
     try {
+      // The throttle comes first, so a burst of typing events costs no database work.
+      if (!(await this.limiter.hit('chat.typing', `${userId}:${conversationId}`, 1, TYPING_THROTTLE_SECONDS))) {
+        return reply(ack, { ok: true });
+      }
       const name = await this.prisma.inTenant(tenantId, async (tx) => {
-        const viewer = await this.viewers.forUser(tx, tenantId, userId);
+        const viewer = await this.viewers.forConversation(tx, tenantId, userId, conversationId);
         if (!viewer) return null;
         await this.access.requireWritable(tx, viewer, conversationId);
         return (await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { name: true } })).name;
       });
       if (name === null) return reply(ack, { ok: false, code: 'forbidden' });
-
-      if (!(await this.limiter.hit('chat.typing', `${userId}:${conversationId}`, 1, TYPING_THROTTLE_SECONDS))) {
-        return reply(ack, { ok: true });
-      }
       await this.publisher.toReaders(
         tenantId,
         conversationId,
@@ -231,6 +231,8 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, On
 
   /** One message from the Redis channel: hand the event to every socket of each person it is for. */
   private deliver(message: string): void {
+    // An app started without an HTTP server (a script, a test module) has no socket server, so no one to deliver to.
+    if (!this.server) return;
     let envelope: z.infer<typeof chatEnvelopeSchema>;
     try {
       envelope = chatEnvelopeSchema.parse(JSON.parse(message));
@@ -257,15 +259,17 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, On
     if (this.rechecking) return;
     this.rechecking = true;
     try {
-      const active = new Map<string, Promise<boolean>>();
-      const isActive = (tenantId: string, userId: string) => {
+      // The person and their workspace are judged as the HTTP guard does (`TokenAuthenticator`): 401 for an inactive
+      // person, 403 for a suspended workspace.
+      const standing = new Map<string, Promise<'active' | 'inactive' | 'suspended'>>();
+      const standingOf = (tenantId: string, userId: string) => {
         const key = `${tenantId}:${userId}`;
-        let found = active.get(key);
+        let found = standing.get(key);
         if (!found) {
           found = this.prisma
-            .inTenant(tenantId, (tx) => tx.user.findUnique({ where: { id: userId }, select: { status: true } }))
-            .then((user) => user?.status === 'active');
-          active.set(key, found);
+            .inTenant(tenantId, (tx) => tx.user.findUnique({ where: { id: userId }, select: { status: true, tenant: { select: { status: true } } } }))
+            .then((user) => (!user || user.status !== 'active' ? 'inactive' : user.tenant.status !== 'active' ? 'suspended' : 'active'));
+          standing.set(key, found);
         }
         return found;
       };
@@ -276,8 +280,12 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, On
         try {
           if (identity.expiresAt.getTime() <= Date.now()) {
             this.refuse(socket, 'token_expired');
-          } else if ((await this.tokens.isDenied(identity.jti)) || !(await isActive(identity.tenantId, identity.userId))) {
+          } else if (await this.tokens.isDenied(identity.jti)) {
             this.refuse(socket, 'revoked');
+          } else {
+            const state = await standingOf(identity.tenantId, identity.userId);
+            if (state === 'inactive') this.refuse(socket, 'revoked');
+            else if (state === 'suspended') this.refuse(socket, 'forbidden');
           }
         } catch (error) {
           // Redis or the database is down: keep the socket and look again next time.

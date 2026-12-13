@@ -8,7 +8,8 @@ import { PrismaService } from '../../database/prisma.service';
 import { Prisma } from '../../generated/prisma/client';
 import type { ChatMessage } from '../../generated/prisma/client';
 import type { TenantAuth } from '../identity/auth-context';
-import { ChatAccess } from './chat-access';
+import { ChatAccess, heldJob } from './chat-access';
+import type { WriteState } from './chat-access';
 import type { ChatEvent } from './chat-events';
 import { ChatPublisher } from './chat-publisher.service';
 import type { ChatDelivery } from './chat-publisher.service';
@@ -102,16 +103,21 @@ interface Job {
   quantity: number;
 }
 
-const HELD = ['accepted', 'replaced'];
-
 /** Who asks: a staff token, whose viewer is read fresh, or the viewer a portal guard resolved. */
 type Caller = TenantAuth | ChatViewer;
 
-/** The assignments of one partner on a group that make it that partner's job. */
-const heldBy = (partnerId: string) => ({ where: { partnerId, status: { in: HELD } }, select: { id: true }, take: 1 }) as const;
-
 function isUniqueViolation(error: unknown): boolean {
   return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
+}
+
+function groupBy<T>(items: T[], key: (item: T) => string): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const list = groups.get(key(item));
+    if (list) list.push(item);
+    else groups.set(key(item), [item]);
+  }
+  return groups;
 }
 
 function personKind(kind: string): ChatPerson['kind'] {
@@ -222,12 +228,12 @@ export class ConversationsService {
 
   /**
    * The `order_partner` conversation of the order a job belongs to, for the partner that has held the job (accepted, or
-   * replaced since). A job it was only offered, or another partner's, is a 404, like a group that does not exist.
+   * ended since). A job it was only offered, or another partner's, is a 404, like a group that does not exist.
    */
   async forPartnerJob(viewer: ChatViewer, groupId: string): Promise<ChatConversationView> {
     if (viewer.kind !== 'partner') throw new NotFoundException('Job not found');
     return this.prisma.inTenant(viewer.tenantId, async (tx) => {
-      const held = { some: { partnerId: viewer.partnerId, status: { in: HELD } } };
+      const held = { some: heldJob(viewer.partnerId) };
       const line = await tx.orderLine.findFirst({
         where: {
           OR: [
@@ -531,8 +537,9 @@ export class ConversationsService {
   private async viewerOf(tx: Tx, auth: Caller): Promise<ChatViewer> {
     // A viewer the route's guard already resolved (a partner or customer person acting for one organisation).
     if ('kind' in auth) return auth;
-    const viewer = await this.viewers.forUser(tx, auth.tenantId, auth.userId);
-    if (!viewer) throw new ForbiddenException('Chat is not available to this account');
+    // A token reaching here without one is on a `/chat` route, which is for staff: partner and customer people use their portals.
+    const viewer = await this.viewers.forStaff(tx, auth.tenantId, auth.userId);
+    if (!viewer) throw new ForbiddenException('This route is for staff');
     return viewer;
   }
 
@@ -578,7 +585,7 @@ export class ConversationsService {
       if (number) rules.push({ order: { is: { number: Number(number) } } });
     } else if (viewer.kind === 'partner') {
       // Only the products of the jobs this partner holds: the other lines of the order are not its business.
-      const group = { is: { assignments: { some: { partnerId: viewer.partnerId, status: { in: HELD } } } } };
+      const group = { is: { assignments: { some: heldJob(viewer.partnerId) } } };
       const product = { is: { name: like } };
       rules.push({
         order: { is: { lines: { some: { OR: [{ product, group }, { parts: { some: { product, group } } }] } } } },
@@ -617,7 +624,7 @@ export class ConversationsService {
     const row = await this.row(tx, conversationId);
     const deliveries: ChatDelivery[] = [];
     for (const userId of new Set(userIds)) {
-      const viewer = await this.viewers.forUser(tx, tenantId, userId);
+      const viewer = await this.viewers.forConversation(tx, tenantId, userId, conversationId);
       if (!viewer) continue;
       const [conversation] = await this.views(tx, viewer, [row]);
       const event: ChatEvent =
@@ -638,6 +645,7 @@ export class ConversationsService {
     const participants = await this.participants(tx, viewer, rows);
     const jobs = await this.jobs(tx, rows);
     const counts = await this.readState.countsFor(tx, viewer, ids);
+    const writes = await this.access.writeStates(tx, viewer, rows);
 
     const people = new Map<string, PersonRow>();
     for (const row of rows) for (const member of row.members) people.set(member.userId, member.user);
@@ -655,7 +663,7 @@ export class ConversationsService {
       const kind = row.kind as ConversationKind;
       const state = stateOf.get(row.id);
       const last = lasts.get(row.id) ?? null;
-      const write = await this.access.writeState(tx, viewer, row);
+      const write = writes.get(row.id) as WriteState;
       const present = row.members.filter((member) => !member.leftAt);
       const person = kind === 'direct' || kind === 'group';
 
@@ -759,34 +767,39 @@ export class ConversationsService {
   /** The jobs of the order its partner holds or held, by line position: a line's own group, or each part of an assembly. */
   private async jobs(tx: Tx, rows: Row[]): Promise<Map<string, Job[]>> {
     const result = new Map<string, Job[]>();
-    for (const row of rows) {
-      if (row.kind !== 'order_partner' || !row.orderId || !row.partnerId) continue;
-      const held = heldBy(row.partnerId);
-      const group = { select: { assignments: held } };
-      const lines = await tx.orderLine.findMany({
-        where: {
-          orderId: row.orderId,
-          OR: [
-            { group: { is: { assignments: { some: held.where } } } },
-            { parts: { some: { group: { is: { assignments: { some: held.where } } } } } },
-          ],
-        },
-        orderBy: { position: 'asc' },
-        select: {
-          groupId: true,
-          quantity: true,
-          product: { select: { name: true } },
-          group,
-          parts: { orderBy: { position: 'asc' }, select: { groupId: true, quantity: true, product: { select: { name: true } }, group } },
-        },
-      });
+    const wanted = rows.filter((row) => row.kind === 'order_partner' && row.orderId && row.partnerId);
+    if (wanted.length === 0) return result;
+
+    // One query for the whole page: the lines of every order, with the assignments any of the page's partners holds
+    // (or held) on each group; each row then keeps the ones of its own partner.
+    const held = { OR: [...new Set(wanted.map((row) => row.partnerId as string))].map((partnerId) => heldJob(partnerId)) };
+    const group = { select: { assignments: { where: held, select: { partnerId: true } } } };
+    const lines = await tx.orderLine.findMany({
+      where: {
+        orderId: { in: [...new Set(wanted.map((row) => row.orderId as string))] },
+        OR: [{ group: { is: { assignments: { some: held } } } }, { parts: { some: { group: { is: { assignments: { some: held } } } } } }],
+      },
+      orderBy: { position: 'asc' },
+      select: {
+        orderId: true,
+        groupId: true,
+        quantity: true,
+        product: { select: { name: true } },
+        group,
+        parts: { orderBy: { position: 'asc' }, select: { groupId: true, quantity: true, product: { select: { name: true } }, group } },
+      },
+    });
+    const linesOf = groupBy(lines, (line) => line.orderId);
+
+    for (const row of wanted) {
+      const mine = (assignments: { partnerId: string }[] | undefined) => (assignments ?? []).some((assignment) => assignment.partnerId === row.partnerId);
       const jobs: Job[] = [];
-      for (const line of lines) {
-        if (line.groupId && line.group && line.group.assignments.length > 0) {
+      for (const line of linesOf.get(row.orderId as string) ?? []) {
+        if (line.groupId && mine(line.group?.assignments)) {
           jobs.push({ group_id: line.groupId, product: { name: line.product.name }, quantity: line.quantity });
         }
         for (const part of line.parts) {
-          if (part.groupId && part.group && part.group.assignments.length > 0) {
+          if (part.groupId && mine(part.group?.assignments)) {
             jobs.push({ group_id: part.groupId, product: { name: part.product.name }, quantity: part.quantity });
           }
         }

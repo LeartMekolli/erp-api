@@ -149,16 +149,18 @@ describe('chat: conversations', () => {
 
       const castco = await personApi(w, 'partner', w.castco.id);
       // The partner's person starts with no staff to write to.
-      await castco.post('/chat/direct', { user_id: m.id }).expect(404);
-      const people = await castco.get('/chat/people').expect(200);
+      // A partner person uses the partner portal routes: `/chat` is for staff.
+      const portal = `/partner-portal/partners/${w.castco.id}/chat`;
+      await castco.post(`${portal}/direct`, { user_id: m.id }).expect(404);
+      const people = await castco.get(`${portal}/people`).expect(200);
       expectDocumented(pageSchema(chatPersonSchema), people.body);
       expect((people.body as { data: unknown[] }).data).toEqual([]);
 
       const rooms = await roomsOf(w, order);
       const room = rooms.find((candidate) => candidate.kind === 'order_partner');
       await say(w, room!.id, m.id, 'Hello CastCo');
-      await castco.post('/chat/direct', { user_id: m.id }).expect(201);
-      const after = (await castco.get('/chat/people').expect(200)).body as { data: { id: string }[] };
+      await castco.post(`${portal}/direct`, { user_id: m.id }).expect(201);
+      const after = (await castco.get(`${portal}/people`).expect(200)).body as { data: { id: string }[] };
       expect(after.data.map((person) => person.id)).toEqual([m.id]);
     });
 
@@ -496,7 +498,8 @@ describe('chat: conversations', () => {
       await say(w, customerRoom.id, buyer, 'Hello', new Date(Date.now() - 1000));
 
       const castco = await personApi(w, 'partner', w.castco.id);
-      const mine = await castco.get('/chat/conversations').expect(200);
+      const castcoChat = `/partner-portal/partners/${w.castco.id}/chat`;
+      const mine = await castco.get(`${castcoChat}/conversations`).expect(200);
       expectDocumented(conversationPage, mine.body);
       const list = (mine.body as { data: ChatConversationView[] }).data;
       expect(list.map((room) => room.id)).toEqual([partnerRoom.id]);
@@ -505,19 +508,19 @@ describe('chat: conversations', () => {
       expect(view.jobs).toHaveLength(1);
       expect(view.participants.map((person) => person.id).sort()).toEqual([w.ownerId, castcoPerson].sort());
       expect(JSON.stringify(view)).not.toContain(order.id);
-      await castco.get(`/chat/conversations/${team.id}`).expect(404);
-      await castco.get(`/chat/conversations/${customerRoom.id}`).expect(404);
+      await castco.get(`${castcoChat}/conversations/${team.id}`).expect(404);
+      await castco.get(`${castcoChat}/conversations/${customerRoom.id}`).expect(404);
 
       const buyerApi = await personApi(w, 'customer', w.luna);
-      const theirs = (await buyerApi.get('/chat/conversations').expect(200)).body as { data: ChatConversationView[] };
+      const theirs = (await buyerApi.get(`/portal/customers/${w.luna}/chat/conversations`).expect(200)).body as { data: ChatConversationView[] };
       expect(theirs.data.map((room) => room.id)).toEqual([customerRoom.id]);
       expect(theirs.data[0].participants.map((person) => person.id).sort()).toEqual([w.ownerId, buyer].sort());
       expect(theirs.data[0]).toMatchObject({ order: { id: order.id, number: order.number }, partner: null, customer: null, jobs: null });
 
-      // Partners and customers cannot follow, and the inbox is staff's.
-      await buyerApi.post(`/chat/conversations/${customerRoom.id}/follow`).expect(400);
-      await castco.post('/chat/direct', { user_id: w.ownerId }).expect(201);
+      // Following and the inbox are staff's: the staff routes refuse outsiders, and the portals have neither.
+      await buyerApi.post(`/chat/conversations/${customerRoom.id}/follow`).expect(403);
       await castco.get('/chat/conversations?unanswered=true').expect(403);
+      await castco.post(`${castcoChat}/direct`, { user_id: w.ownerId }).expect(201);
     });
 
     it("marks CastCo's conversation read-only as job_ended after the job moves, while the new partner can write", async () => {
@@ -525,13 +528,14 @@ describe('chat: conversations', () => {
       const order = await w.placed();
       const partnerRoom = roomOfKind(await roomsOf(w, order), 'order_partner');
       const castco = await personApi(w, 'partner', w.castco.id);
-      expect(await castco.get(`/chat/conversations/${partnerRoom.id}`).expect(200)).toMatchObject({
+      const castcoRoom = `/partner-portal/partners/${w.castco.id}/chat/conversations/${partnerRoom.id}`;
+      expect(await castco.get(castcoRoom).expect(200)).toMatchObject({
         body: { read_only: false, read_only_reason: null },
       });
 
       await w.staff.post(`/partners/jobs/${order.lines[0].group_id}/reassign`, { partner_id: w.metalworks.id }).expect(201);
 
-      const view = (await castco.get(`/chat/conversations/${partnerRoom.id}`).expect(200)).body as ChatConversationView;
+      const view = (await castco.get(castcoRoom).expect(200)).body as ChatConversationView;
       expect(view).toMatchObject({ read_only: true, read_only_reason: 'job_ended' });
       expect(view.jobs).toHaveLength(1);
 

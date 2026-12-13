@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import type { Prisma } from '../../generated/prisma/client';
 import { ChatAccess } from './chat-access';
+import type { Readers } from './chat-access';
 import type { ChatEvent } from './chat-events';
 import { ChatPublisher } from './chat-publisher.service';
 import type { ChatDelivery } from './chat-publisher.service';
@@ -32,11 +33,11 @@ export class ChatUnreadEvents {
    * author left out. In a customer or partner room the author also gets theirs, because a staff reply clears the
    * unanswered mark and so `waiting` and `unanswered`, and the staff with `chat.inbox` get theirs followed or not.
    */
-  async afterSend(tenantId: string, conversationId: string, authorUserId: string): Promise<void> {
+  async afterSend(tenantId: string, conversationId: string, authorUserId: string, known?: Readers): Promise<void> {
     const recipients = await this.prisma.inTenant(tenantId, async (tx) => {
       const conversation = await tx.chatConversation.findUnique({ where: { id: conversationId }, select: { kind: true } });
       if (!conversation) return [];
-      const readers = await this.access.readers(tx, conversationId);
+      const readers = known ?? (await this.access.readers(tx, conversationId));
       const outsiderRoom = OUTSIDER_ROOMS.includes(conversation.kind);
       const ids = [...readers.staff, ...readers.outsiders.map((reader) => reader.userId)];
       const listed = await this.listedFor(tx, conversationId, conversation.kind, ids);
@@ -58,11 +59,13 @@ export class ChatUnreadEvents {
   /** Fresh totals to each person's sockets. A person who has no chat access gets nothing. */
   async sendTo(tenantId: string, userIds: string[]): Promise<void> {
     const deliveries = await this.prisma.inTenant(tenantId, async (tx) => {
+      // Everyone's viewer and totals in a fixed number of queries, not a few per person.
+      const viewers = await this.viewers.forUsers(tx, tenantId, [...new Set(userIds)]);
+      const totalsOf = await this.readState.totalsFor(tx, [...viewers.values()]);
       const result: ChatDelivery[] = [];
-      for (const userId of new Set(userIds)) {
-        const viewer = await this.viewers.forUser(tx, tenantId, userId);
-        if (!viewer) continue;
-        const totals: UnreadTotals = await this.readState.totals(tx, viewer);
+      for (const userId of viewers.keys()) {
+        const totals: UnreadTotals | undefined = totalsOf.get(userId);
+        if (!totals) continue;
         const event: ChatEvent = { type: 'unread.changed', conversation_id: null, data: { totals } };
         result.push({ userIds: [userId], event });
       }

@@ -23,13 +23,17 @@ describe('chat: search', () => {
   const runMetal = `testmetal_${randomBytes(4).toString('hex')}`;
 
   const http = () => request(app.getHttpServer());
-  const api = (token: string) => ({
-    get: (path: string) => http().get(path).set('Authorization', `Bearer ${token}`),
-    post: (path: string, body: object = {}) => http().post(path).set('Authorization', `Bearer ${token}`).send(body),
-    put: (path: string, body: object) => http().put(path).set('Authorization', `Bearer ${token}`).send(body),
-    patch: (path: string, body: object) => http().patch(path).set('Authorization', `Bearer ${token}`).send(body),
-    delete: (path: string) => http().delete(path).set('Authorization', `Bearer ${token}`),
-  });
+  // `/chat/...` is for staff. With `portal` (an organisation's portal chat path), the same path goes to that portal.
+  const api = (token: string, portal = '') => {
+    const at = (path: string) => (portal ? portal + path.slice('/chat'.length) : path);
+    return {
+      get: (path: string) => http().get(at(path)).set('Authorization', `Bearer ${token}`),
+      post: (path: string, body: object = {}) => http().post(at(path)).set('Authorization', `Bearer ${token}`).send(body),
+      put: (path: string, body: object) => http().put(at(path)).set('Authorization', `Bearer ${token}`).send(body),
+      patch: (path: string, body: object) => http().patch(at(path)).set('Authorization', `Bearer ${token}`).send(body),
+      delete: (path: string) => http().delete(at(path)).set('Authorization', `Bearer ${token}`),
+    };
+  };
   type Api = ReturnType<typeof api>;
   const tokenOf = async (tenantId: string, userId: string) => (await tokens.issueForUser(tenantId, userId)).accessToken;
   const workspace = () => orderWorkspace(prisma, tokens, api, { runMetal, createdTenants });
@@ -43,7 +47,8 @@ describe('chat: search', () => {
     const { userId } = await prisma.inTenant(w.id, (tx) =>
       tx.organisationMembership.findFirstOrThrow({ where: { organisationType, organisationId }, select: { userId: true } }),
     );
-    return { id: userId, api: api(await tokenOf(w.id, userId)) };
+    const portal = organisationType === 'partner' ? `/partner-portal/partners/${organisationId}/chat` : `/portal/customers/${organisationId}/chat`;
+    return { id: userId, api: api(await tokenOf(w.id, userId), portal) };
   };
 
   const roomsOf = async (client: Api, orderId: string) => {
