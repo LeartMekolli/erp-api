@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { AuditModule } from '../audit/audit.module';
 import { GoogleModule } from '../auth/google.module';
+import { ChatModule } from '../chat/chat.module';
 import { FilesModule } from '../files/files.module';
 import { IdentityNotifierModule } from '../identity/identity-notifier';
 import { NotificationsModule } from '../notifications/notifications.module';
@@ -49,6 +50,8 @@ import { StaffPartnerQuotesController } from './staff-partner-quotes.controller'
     FilesModule,
     OrdersModule,
     WorkflowModule,
+    // Hand-overs tell the partner's people live (chat imports nothing from Partners, so there is no cycle).
+    ChatModule,
   ],
   controllers: [
     // First: its fixed `/partners/eligible` must be matched before `/partners/:id`.

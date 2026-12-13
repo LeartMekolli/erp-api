@@ -2,6 +2,7 @@ import { ConflictException, ForbiddenException, Injectable, NotFoundException, O
 import { PrismaService } from '../../database/prisma.service';
 import type { Prisma, Quote } from '../../generated/prisma/client';
 import { AuditService } from '../audit/audit.service';
+import { OrderAccessEvents } from '../chat/order-access-events';
 import { customerBand, prioritySettings, privilegesOf } from '../customers/priority/bands';
 import type { TenantAuth } from '../identity/auth-context';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -36,6 +37,7 @@ export class PartnerQuotesService implements OnModuleInit {
     private readonly audit: AuditService,
     private readonly score: ScoreService,
     private readonly settings: SettingsService,
+    private readonly orderAccess: OrderAccessEvents,
   ) {}
 
   onModuleInit(): void {
@@ -147,7 +149,9 @@ export class PartnerQuotesService implements OnModuleInit {
       after: toAssignment(row),
     });
     const label = await jobLabel(tx, groupId);
+    // Run after commit (see the start hook): the workshop's people hear of their new conversation live.
     return async () => {
+      await this.orderAccess.partnerAccessChanged(started.tenantId, groupId);
       await this.notifications.raise(started.tenantId, 'partner.job.direct', { type: 'job_assignment', id: row.id }, {
         product_name: label.productName,
         quantity: String(label.quantity),

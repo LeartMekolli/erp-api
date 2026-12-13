@@ -8,6 +8,7 @@ import { Prisma } from '../../generated/prisma/client';
 import type { JobAssignment } from '../../generated/prisma/client';
 import { AuditService } from '../audit/audit.service';
 import type { AuditInput } from '../audit/audit.service';
+import { OrderAccessEvents } from '../chat/order-access-events';
 import type { PartnerAuth, TenantAuth } from '../identity/auth-context';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ONE_PARTNER, defaultDueOn, lockOrderOfGroup, otherLinePartners, workspaceToday } from '../orders/order-lines';
@@ -150,6 +151,7 @@ export class JobsService implements OnModuleInit {
     private readonly audit: AuditService,
     private readonly config: ConfigService,
     private readonly workOrders: WorkOrdersService,
+    private readonly orderAccess: OrderAccessEvents,
   ) {}
 
   onModuleInit(): void {
@@ -216,7 +218,7 @@ export class JobsService implements OnModuleInit {
    * withdrawn; an accepted job is cancelled and owed what staff set, else nothing, at once (as P16
    * for a moved job). Any other job has nobody to let go.
    */
-  async cancelForLine(tx: Tx, cancelled: CancelledGroup): Promise<void> {
+  async cancelForLine(tx: Tx, cancelled: CancelledGroup): Promise<(() => Promise<void>) | void> {
     const holding = await tx.jobAssignment.findFirst({ where: { groupId: cancelled.groupId, status: { in: ['offered', 'accepted'] } } });
     if (!holding) return;
     const row = await tx.jobAssignment.update({
@@ -232,6 +234,13 @@ export class JobsService implements OnModuleInit {
       include,
     });
     await this.record(tx, cancelled.userId, row);
+    // An accepted job's partner loses its conversation; the caller runs this once the transaction has committed.
+    return holding.status === 'accepted' ? () => this.orderAccess.partnerAccessChanged(holding.tenantId, cancelled.groupId) : undefined;
+  }
+
+  /** After commit: tells the partners of each job that their conversation changed. Never throws. */
+  async accessChanged(tenantId: string, groupIds: string[]): Promise<void> {
+    for (const groupId of new Set(groupIds)) await this.orderAccess.partnerAccessChanged(tenantId, groupId);
   }
 
   /**
@@ -274,9 +283,11 @@ export class JobsService implements OnModuleInit {
   /** Tells each workshop of a job it has had since its order was placed, now the order has started; after commit. */
   async notifyDirect(tenantId: string, assignmentIds: string[]): Promise<void> {
     for (const id of assignmentIds) {
-      const label = await this.prisma.inTenant(tenantId, async (tx) =>
-        jobLabel(tx, (await tx.jobAssignment.findUniqueOrThrow({ where: { id }, select: { groupId: true } })).groupId),
-      );
+      const { groupId, label } = await this.prisma.inTenant(tenantId, async (tx) => {
+        const { groupId } = await tx.jobAssignment.findUniqueOrThrow({ where: { id }, select: { groupId: true } });
+        return { groupId, label: await jobLabel(tx, groupId) };
+      });
+      await this.orderAccess.partnerAccessChanged(tenantId, groupId);
       await this.notifications.raise(tenantId, 'partner.job.direct', { type: 'job_assignment', id }, {
         product_name: label.productName,
         quantity: String(label.quantity),
@@ -337,7 +348,7 @@ export class JobsService implements OnModuleInit {
 
   /** Takes back an offer nobody has answered. */
   async withdraw(auth: TenantAuth, groupId: string): Promise<JobAssignmentResponse> {
-    return this.prisma.inTenant(auth.tenantId, async (tx) => {
+    const response = await this.prisma.inTenant(auth.tenantId, async (tx) => {
       await lockGroup(tx, groupId);
       const current = await tx.jobAssignment.findFirst({ where: { groupId, status: 'offered' } });
       if (!current) {
@@ -347,6 +358,9 @@ export class JobsService implements OnModuleInit {
       await this.record(tx, auth.userId, row);
       return toAssignment(row);
     });
+    // After commit: an open offer gave the partner no conversation, so this only settles the partners that held the job before.
+    await this.orderAccess.partnerAccessChanged(auth.tenantId, groupId);
+    return response;
   }
 
   /**
@@ -399,7 +413,8 @@ export class JobsService implements OnModuleInit {
       await this.accepted(tx, row, auth.userId);
       return { row, job };
     });
-    // After commit: the partner the job moved to has it at once, so it hears of it.
+    // After commit: the partner the job moved to has it at once, so it hears of it; the one it left keeps its room read-only.
+    await this.orderAccess.partnerAccessChanged(auth.tenantId, groupId);
     await this.notifications.raise(auth.tenantId, 'partner.job.reassigned', { type: 'job_assignment', id: row.id }, {
       product_name: job.productName,
       quantity: String(job.quantity),
@@ -523,6 +538,8 @@ export class JobsService implements OnModuleInit {
   /** The partner takes the offered job; only before its deadline, whether or not the expiry run has been (Review Focus 4). */
   async accept(auth: PartnerAuth, groupId: string): Promise<JobAssignmentResponse> {
     const { row } = await this.answer(auth, groupId, 'accepted');
+    // After commit: the partner's people get the order conversation the accept opened.
+    await this.orderAccess.partnerAccessChanged(auth.tenantId, groupId);
     return toAssignment(row);
   }
 

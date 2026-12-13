@@ -241,8 +241,9 @@ export interface CancelledGroup {
 /**
  * Runs inside the transaction that cancels a group's pieces, under the group's lock, so another
  * module can follow. Partners uses it to let go of the job's partner, so Workflow never depends on Partners.
+ * It may answer a step to run once the transaction has committed (`cancelGroups` hands them to its caller).
  */
-export type CancelHook = (tx: Prisma.TransactionClient, cancelled: CancelledGroup) => Promise<void>;
+export type CancelHook = (tx: Prisma.TransactionClient, cancelled: CancelledGroup) => Promise<(() => Promise<void>) | void>;
 
 /** Groups of pieces and the pieces themselves: one work order per piece (F3). */
 @Injectable()
@@ -275,8 +276,8 @@ export class WorkOrdersService {
     groups: { id: string; partnerOwed?: CancelledGroup['partnerOwed'] }[],
     userId: string,
     comment: string,
-  ): Promise<void> {
-    if (groups.length === 0) return;
+  ): Promise<(() => Promise<void>)[]> {
+    if (groups.length === 0) return [];
     const groupIds = Prisma.join([...new Set(groups.map((group) => group.id))].sort().map((id) => Prisma.sql`${id}::uuid`));
     // NO KEY, as a move locks them, so a move's sample drawing one of these pieces can check its key at commit.
     await tx.$queryRaw`SELECT id FROM work_order WHERE group_id IN (${groupIds}) ORDER BY id FOR NO KEY UPDATE`;
@@ -307,11 +308,14 @@ export class WorkOrdersService {
         data: { status: 'cancelled', currentStepId: null },
       });
     }
+    const afterCommit: (() => Promise<void>)[] = [];
     for (const group of groups) {
       for (const hook of this.cancelHooks) {
-        await hook(tx, { groupId: group.id, userId, partnerOwed: group.partnerOwed });
+        const after = await hook(tx, { groupId: group.id, userId, partnerOwed: group.partnerOwed });
+        if (after) afterCommit.push(after);
       }
     }
+    return afterCommit;
   }
 
   /** Starts a saved quote's pieces on the workflow version and steps the quote was priced on (B5, D2). */

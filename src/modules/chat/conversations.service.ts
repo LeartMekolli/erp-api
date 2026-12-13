@@ -607,7 +607,7 @@ export class ConversationsService {
   }
 
   /** One conversation, as each person in `userIds` sees it, for a `conversation.created` or `.updated` event. */
-  private async viewDeliveries(
+  async viewDeliveries(
     tx: Tx,
     tenantId: string,
     conversationId: string,

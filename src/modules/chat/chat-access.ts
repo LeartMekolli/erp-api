@@ -213,7 +213,7 @@ export class ChatAccess {
   }
 
   /** The active people of one partner or customer. */
-  private async people(tx: Tx, organisationType: 'partner' | 'customer', organisationId: string): Promise<string[]> {
+  async people(tx: Tx, organisationType: 'partner' | 'customer', organisationId: string): Promise<string[]> {
     const users = await tx.user.findMany({
       where: { kind: organisationType, status: 'active', memberships: { some: { organisationType, organisationId } } },
       select: { id: true },

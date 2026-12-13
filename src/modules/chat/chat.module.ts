@@ -11,6 +11,7 @@ import { ChatViewers } from './chat-viewers';
 import { ConversationsService } from './conversations.service';
 import { MessageExtrasService } from './message-extras.service';
 import { MessagesService } from './messages.service';
+import { OrderAccessEvents } from './order-access-events';
 import { PresenceService } from './presence.service';
 import { ReadStateService } from './read-state.counts';
 import { ReadActionsService } from './read-state.service';
@@ -37,8 +38,10 @@ import { UnreadEmailHandler } from './unread-email.handler';
     ChatSearchService,
     ReadActionsService,
     UnreadEmailHandler,
+    OrderAccessEvents,
   ],
   exports: [
+    OrderAccessEvents,
     MessageExtrasService,
     ChatSearchService,
     ChatAccess,
