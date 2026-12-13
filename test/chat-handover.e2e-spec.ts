@@ -258,7 +258,8 @@ describe('chat: job hand-over events', () => {
     await settled(person);
 
     const events = unread(person);
-    expect(events.map((e) => e.data.organisation_id).sort()).toEqual([w.castco.id, w.metalworks.id].sort());
+    expect(new Set(events.map((e) => e.data.organisation_id))).toEqual(new Set([w.castco.id, w.metalworks.id]));
+    expect(events).toHaveLength(2);
     const of = (partnerId: string) => events.find((e) => e.data.organisation_id === partnerId)!.data.totals;
     expect(of(w.metalworks.id).messages).toBeGreaterThan(0);
     expect(of(w.castco.id)).toMatchObject({ conversations: 0, messages: 0 });
