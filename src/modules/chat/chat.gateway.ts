@@ -93,7 +93,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, On
     // Nest destroys this module before the database and Redis modules, so pending writes can still finish.
     this.closing = true;
     if (this.timer) clearInterval(this.timer);
-    await Promise.allSettled([...this.leaving]);
+    await Promise.allSettled(this.leaving);
     const subscriber = this.subscriber;
     if (!subscriber) return;
     try {

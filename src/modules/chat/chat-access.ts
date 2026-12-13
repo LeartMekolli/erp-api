@@ -171,6 +171,20 @@ export class ChatAccess {
     return { staff, outsiders: [] };
   }
 
+  /**
+   * The numbers of the orders among `ids` that `viewer` may see. Staff see every order when they hold `order.read`; a
+   * customer person, the orders of their customer; a partner person none, because partners never receive an order number.
+   */
+  async visibleOrders(tx: Tx, viewer: ChatViewer, ids: string[]): Promise<Map<string, number>> {
+    if (ids.length === 0 || viewer.kind === 'partner') return new Map();
+    if (viewer.kind === 'staff' && !viewer.permissions.has('order.read')) return new Map();
+    const orders = await tx.order.findMany({
+      where: { id: { in: ids }, ...(viewer.kind === 'customer' ? { customerId: viewer.customerId } : {}) },
+      select: { id: true, number: true },
+    });
+    return new Map(orders.map((order) => [order.id, order.number]));
+  }
+
   /** Users the viewer may start a direct conversation with. */
   async contacts(tx: Tx, viewer: ChatViewer): Promise<string[]> {
     if (viewer.kind === 'customer') return [];

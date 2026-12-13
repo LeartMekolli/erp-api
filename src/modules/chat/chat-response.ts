@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { pageSchema } from '../../common/pagination/page';
 
 /** What chat responses and socket events say about a person. Partners and customers see only the people their access table allows. */
 export const chatPersonSchema = z.strictObject({
@@ -55,6 +56,16 @@ export const conversationSchema = z.strictObject({
   last_activity_at: z.string(),
 });
 export type ChatConversationView = z.infer<typeof conversationSchema>;
+
+/** 409 when writing to a conversation the caller can read but not write: a problem response with `code` and `reason` as extension members. */
+export const conversationReadOnlyResponseSchema = z.strictObject({
+  type: z.string(),
+  title: z.string(),
+  status: z.literal(409),
+  detail: z.string(),
+  code: z.literal('conversation_read_only'),
+  reason: z.enum(READ_ONLY_REASONS).nullable(),
+});
 
 /** The reactions on a message as one reader sees them: `mine` is theirs, `user_ids` lists at most 10. */
 export const reactionGroupSchema = z.strictObject({
@@ -117,6 +128,27 @@ export const chatMessageSchema = z.strictObject({
   created_at: z.string(),
 });
 export type ChatMessageView = z.infer<typeof chatMessageSchema>;
+
+/** A page of a conversation's main timeline, with where the caller's unread part starts. */
+export const historyPageSchema = pageSchema(chatMessageSchema).extend({ first_unread_message_id: z.uuid().nullable() });
+export type HistoryPage = z.infer<typeof historyPageSchema>;
+
+/** A thread the caller follows: its root, the conversation it is in, its two latest replies (oldest first) and the caller's unread replies. */
+export const threadItemSchema = z.strictObject({
+  root: chatMessageSchema,
+  conversation: conversationSchema,
+  latest_replies: z.array(chatMessageSchema).max(2),
+  unread_count: z.number().int().min(0),
+});
+export type ThreadItem = z.infer<typeof threadItemSchema>;
+
+/** A message that mentions the caller; `unread` is whether it is after the caller's pointer for its timeline (main or thread). */
+export const mentionItemSchema = z.strictObject({
+  message: chatMessageSchema,
+  conversation: conversationSchema,
+  unread: z.boolean(),
+});
+export type MentionItem = z.infer<typeof mentionItemSchema>;
 
 export const unreadTotalsSchema = z.strictObject({
   conversations: z.number().int().min(0),
