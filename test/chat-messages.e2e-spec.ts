@@ -18,6 +18,7 @@ import { createTestUser, deleteTestTenants } from './factories';
 import { expectDocumented } from './documented';
 import { orderWorkspace } from './order-fixtures';
 import type { Order, OrderWorkspace } from './order-fixtures';
+import { putToSignedUrl } from './storage';
 import { waitFor } from './wait-for';
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -178,6 +179,76 @@ describe('chat: messages', () => {
 
       // A partner attaches only what it uploaded itself: staff's file is a 404.
       await send(castco.api, partner.id, { body: 'mine', attachments: [file] }).expect(404);
+    });
+
+    it("lets staff attach someone else's file only with file.read", async () => {
+      const w = await workspace();
+      const a = await owner(w);
+      const bea = await member(w, 'Bea');
+      const accountant = await createTestUser(prisma, w.id, { roles: ['accountant'], name: 'Acc' });
+      const acc = { id: accountant.id, api: api(await tokenOf(w.id, accountant.id)) };
+      const group = (await a.post('/chat/groups', { title: 'Crew', member_ids: [bea.id, acc.id] }).expect(201)).body as ChatConversationView;
+      const ownersFile = await upload(w);
+
+      const refused = await send(acc.api, group.id, { body: 'see', attachments: [ownersFile] }).expect(404);
+      expect(paths(refused)).toEqual(['attachments.0']);
+      await sent(bea.api, group.id, { body: 'see', attachments: [ownersFile] });
+    });
+
+    it("lets a partner send a PDF it uploaded in its order conversation, which staff download", async () => {
+      const w = await workspace();
+      const { partner } = await orderRooms(w);
+      const a = await owner(w);
+      const castco = await person(w, 'partner', w.castco.id);
+      const bytes = Buffer.from('a job sheet');
+      const files = `/partner-portal/partners/${w.castco.id}/files`;
+
+      const started = (
+        await http()
+          .post(files)
+          .set('Authorization', `Bearer ${castco.token}`)
+          .send({ name: 'sheet.pdf', content_type: 'application/pdf', size: bytes.length })
+          .expect(201)
+      ).body as { file: { id: string; kind: string }; version: { id: string }; upload: { url: string; headers: Record<string, string> } };
+      expect(started.file.kind).toBe('document');
+      const put = await putToSignedUrl(started.upload.url, bytes, started.upload.headers);
+      await put.arrayBuffer();
+      await http().post(`${files}/${started.file.id}/versions/${started.version.id}/complete`).set('Authorization', `Bearer ${castco.token}`).expect(200);
+
+      const message = await sent(castco.api, partner.id, { body: 'job sheet', attachments: [started.version.id] });
+      expect(message.attachments.map((attachment) => attachment.content_type)).toEqual(['application/pdf']);
+      const link = await a.get(`/chat/messages/${message.id}/attachments/${started.version.id}/url`).expect(200);
+      expectDocumented(downloadUrlResponseSchema, link.body);
+    });
+
+    it("keeps a customer's file to rooms of that customer's orders, and a partner's file away from customers and other partners", async () => {
+      const w = await workspace();
+      const { team, customer, partner } = await orderRooms(w);
+      const a = await owner(w);
+      const bea = await member(w, 'Bea');
+      const group = (await a.post('/chat/groups', { title: 'Crew', member_ids: [bea.id] }).expect(201)).body as ChatConversationView;
+      const dm = (await a.post('/chat/direct', { user_id: bea.id }).expect(201)).body as ChatConversationView;
+
+      const other = ((await a.post('/customers', { name: 'Sol Studio' }).expect(201)).body as { id: string }).id;
+      const ofOther = (await measuredDesign(prisma, w.id, w.ownerId, { status: 'uploaded', measures: [], customerId: other })).versionId;
+      const ofLuna = (await measuredDesign(prisma, w.id, w.ownerId, { status: 'uploaded', measures: [], customerId: w.luna })).versionId;
+      const ofCastco = (await measuredDesign(prisma, w.id, w.ownerId, { status: 'uploaded', measures: [], partnerId: w.castco.id })).versionId;
+      const ofMetalworks = (await measuredDesign(prisma, w.id, w.ownerId, { status: 'uploaded', measures: [], partnerId: w.metalworks.id })).versionId;
+      const attach = (conversationId: string, file: string) => send(a, conversationId, { body: 'file', attachments: [file] });
+
+      // Another customer's file goes into none of Luna's order rooms.
+      for (const room of [team, customer, partner]) expect(paths(await attach(room.id, ofOther).expect(404))).toEqual(['attachments.0']);
+      // Luna's own goes into its order's rooms, the partner's included, but not into a group or a direct conversation.
+      for (const room of [team, customer, partner]) await attach(room.id, ofLuna).expect(201);
+      expect(paths(await attach(group.id, ofLuna).expect(404))).toEqual(['attachments.0']);
+      await attach(dm.id, ofLuna).expect(404);
+
+      // CastCo's file stays among staff and CastCo.
+      await attach(team.id, ofCastco).expect(201);
+      await attach(group.id, ofCastco).expect(201);
+      await attach(partner.id, ofCastco).expect(201);
+      await attach(customer.id, ofCastco).expect(404);
+      await attach(partner.id, ofMetalworks).expect(404);
     });
   });
 

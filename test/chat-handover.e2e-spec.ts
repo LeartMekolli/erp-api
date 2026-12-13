@@ -234,6 +234,38 @@ describe('chat: job hand-over events', () => {
     expectNoOrder(person.events, order);
   });
 
+  it('sends a person of two partners one unread.changed per partner, each with its own totals, and staff one with no organisation', async () => {
+    const both = await partnerPerson([w.castco.id, w.metalworks.id]);
+    const order = await w.placed({ inHouse: true });
+    const group = order.lines[0].group_id;
+    await w.staff.post(`/partners/jobs/${group}/offer`, { partner_id: w.metalworks.id }).expect(201);
+    await w.metalworks.person.post(`/partner-portal/partners/${w.metalworks.id}/jobs/${group}/accept`).expect(200);
+    const room = await roomOf(order.id, w.metalworks.id);
+    const person = await connect(both);
+    const staff = await connect(w.ownerId);
+    await settled(person);
+    await settled(staff);
+    person.events.length = 0;
+    staff.events.length = 0;
+
+    // A message from MetalWorks's own person reaches the staff member who follows the room and the person of both.
+    await w.metalworks.person
+      .post(`/partner-portal/partners/${w.metalworks.id}/chat/conversations/${room.id}/messages`, { body: 'Cast on Monday' })
+      .expect(201);
+    const unread = (connection: Connection) =>
+      connection.events.filter((e): e is Extract<ChatEvent, { type: 'unread.changed' }> => e.type === 'unread.changed');
+    await waitFor(async () => (unread(person).length >= 2 ? true : undefined));
+    await settled(person);
+
+    const events = unread(person);
+    expect(events.map((e) => e.data.organisation_id).sort()).toEqual([w.castco.id, w.metalworks.id].sort());
+    const of = (partnerId: string) => events.find((e) => e.data.organisation_id === partnerId)!.data.totals;
+    expect(of(w.metalworks.id).messages).toBeGreaterThan(0);
+    expect(of(w.castco.id)).toMatchObject({ conversations: 0, messages: 0 });
+    // Staff get theirs with no organisation (the owner follows the room only if it wrote there, so there may be none).
+    for (const event of unread(staff)) expect(event.data.organisation_id).toBeNull();
+  });
+
   it('stops live events for a partner person who was removed from their partner', async () => {
     const removed = await partnerPerson([w.castco.id]);
     const direct = await w.staff.post('/chat/direct', { user_id: removed }).expect(201);

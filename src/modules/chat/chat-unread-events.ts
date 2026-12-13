@@ -60,14 +60,17 @@ export class ChatUnreadEvents {
   async sendTo(tenantId: string, userIds: string[]): Promise<void> {
     const deliveries = await this.prisma.inTenant(tenantId, async (tx) => {
       // Everyone's viewer and totals in a fixed number of queries, not a few per person.
-      const viewers = await this.viewers.forUsers(tx, tenantId, [...new Set(userIds)]);
-      const totalsOf = await this.readState.totalsFor(tx, [...viewers.values()]);
+      // A partner or customer person gets one event per organisation, each counted as that organisation's viewer.
+      const viewers = [...(await this.viewers.allForUsers(tx, tenantId, [...new Set(userIds)])).values()].flat();
+      const staff = viewers.filter((viewer) => viewer.kind === 'staff');
+      const staffTotals = await this.readState.totalsFor(tx, staff);
       const result: ChatDelivery[] = [];
-      for (const userId of viewers.keys()) {
-        const totals: UnreadTotals | undefined = totalsOf.get(userId);
+      for (const viewer of viewers) {
+        const totals: UnreadTotals | undefined = viewer.kind === 'staff' ? staffTotals.get(viewer.userId) : await this.readState.totals(tx, viewer);
         if (!totals) continue;
-        const event: ChatEvent = { type: 'unread.changed', conversation_id: null, data: { totals } };
-        result.push({ userIds: [userId], event });
+        const organisationId = viewer.kind === 'partner' ? viewer.partnerId : viewer.kind === 'customer' ? viewer.customerId : null;
+        const event: ChatEvent = { type: 'unread.changed', conversation_id: null, data: { organisation_id: organisationId, totals } };
+        result.push({ userIds: [viewer.userId], event });
       }
       return result;
     });

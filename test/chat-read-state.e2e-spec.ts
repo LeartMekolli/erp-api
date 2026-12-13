@@ -260,7 +260,7 @@ describe('chat: read state', () => {
       const changed = await waitFor(async () =>
         mine.events.find((event): event is Extract<ChatEvent, { type: 'unread.changed' }> => event.type === 'unread.changed'),
       );
-      expect(changed.data.totals).toEqual({ ...none, conversations: 1, messages: 1 });
+      expect(changed.data).toEqual({ organisation_id: null, totals: { ...none, conversations: 1, messages: 1 } });
       await new Promise((resolve) => setTimeout(resolve, 150));
       expect(theirs.events.some((event) => event.type === 'unread.changed')).toBe(false);
     });

@@ -102,6 +102,22 @@ export class ChatViewers {
     return result;
   }
 
+  /** `allForUser` for many people: one viewer per organisation of each (one for staff), a person with none left out. */
+  async allForUsers(tx: Tx, tenantId: string, userIds: string[]): Promise<Map<string, ChatViewer[]>> {
+    const result = new Map<string, ChatViewer[]>();
+    for (const [userId, identity] of await this.identities(tx, userIds)) {
+      const viewers =
+        identity.kind === 'staff'
+          ? [{ kind: 'staff' as const, tenantId, userId, permissions: identity.permissions }]
+          : identity.organisationIds.flatMap((id) => {
+              const viewer = this.build(tenantId, userId, identity, id);
+              return viewer ? [viewer] : [];
+            });
+      if (viewers.length > 0) result.set(userId, viewers);
+    }
+    return result;
+  }
+
   /** `forUser` for many people. A person who has no viewer is left out of the map. */
   async forUsers(tx: Tx, tenantId: string, userIds: string[]): Promise<Map<string, ChatViewer>> {
     const result = new Map<string, ChatViewer>();

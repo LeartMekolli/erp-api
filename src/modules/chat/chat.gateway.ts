@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable, Logger, OnModuleDestroy, OnModuleInit, UnauthorizedException } from '@nestjs/common';
+import { ForbiddenException, HttpException, Injectable, Logger, OnModuleDestroy, OnModuleInit, UnauthorizedException } from '@nestjs/common';
 import type { OnGatewayConnection, OnGatewayDisconnect } from '@nestjs/websockets';
 import { WebSocketGateway, WebSocketServer } from '@nestjs/websockets';
 import type Redis from 'ioredis';
@@ -11,6 +11,8 @@ import { RedisService } from '../../redis/redis.service';
 import { AccessTokenService } from '../identity/access-token.service';
 import { TokenAuthenticator } from '../identity/token-authenticator';
 import { ChatAccess } from './chat-access';
+import { chatAckSchema, chatReadySchema, chatRefusalSchema } from './chat-events';
+import type { ChatAck, ChatReady, ChatRefusal } from './chat-events';
 import { CHAT_EVENTS_CHANNEL, ChatPublisher, chatEnvelopeSchema } from './chat-publisher.service';
 import { ChatViewers } from './chat-viewers';
 import { PresenceService } from './presence.service';
@@ -113,7 +115,11 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, On
 
       socket.data = { tenantId: auth.tenantId, userId: auth.userId, jti: auth.jti, expiresAt: auth.expiresAt };
     } catch (error) {
-      this.refuse(socket, error instanceof ForbiddenException ? 'forbidden' : 'unauthorized');
+      // A bad, denied or expired token, or an inactive person, is the client's to fix; anything else (Redis or the
+      // database down) is ours, and the client should try again later.
+      const code = refusalFor(error);
+      if (code === 'unavailable') this.logger.error(`Could not check a chat socket's token: ${describe(error)}`);
+      this.refuse(socket, code);
       return;
     }
     // The client may have left while the token was checked.
@@ -129,7 +135,8 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, On
       await this.handleDisconnect(socket);
       return;
     }
-    socket.emit('ready', { user_id: userId });
+    const ready: ChatReady = chatReadySchema.parse({ user_id: userId });
+    socket.emit('ready', ready);
     if (first) void this.announce(tenantId, userId, true, null);
   }
 
@@ -155,8 +162,9 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, On
     }
   }
 
-  private refuse(socket: ChatSocket, code: 'unauthorized' | 'forbidden' | 'token_expired' | 'revoked'): void {
-    socket.emit('error', { code });
+  private refuse(socket: ChatSocket, code: ChatRefusal['code']): void {
+    const refusal: ChatRefusal = chatRefusalSchema.parse({ code });
+    socket.emit('error', refusal);
     socket.disconnect(true);
   }
 
@@ -167,7 +175,10 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, On
       const { tenantId, userId } = socket.data as SocketIdentity;
       this.presence.refresh(tenantId, userId).then(
         () => reply(ack, { ok: true }),
-        () => reply(ack, { ok: false }),
+        (error: unknown) => {
+          this.logger.error(`A presence ping failed: ${describe(error)}`);
+          reply(ack, { ok: false, code: 'unavailable' });
+        },
       );
     });
   }
@@ -186,7 +197,9 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, On
       socket.data.expiresAt = auth.expiresAt;
       reply(ack, { ok: true });
     } catch (error) {
-      reply(ack, { ok: false, code: error instanceof ForbiddenException ? 'forbidden' : 'unauthorized' });
+      const code = refusalFor(error);
+      if (code === 'unavailable') this.logger.error(`Could not check a refreshed chat token: ${describe(error)}`);
+      reply(ack, { ok: false, code: code === 'forbidden' ? 'forbidden' : code === 'unavailable' ? 'unavailable' : 'unauthorized' });
     }
   }
 
@@ -223,9 +236,13 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, On
       );
       reply(ack, { ok: true });
     } catch (error) {
-      // A conversation the person cannot read or write looks the same as one that does not exist.
-      reply(ack, { ok: false, code: 'forbidden' });
-      if (!(error instanceof Error && 'getStatus' in error)) this.logger.warn(`A typing event failed: ${describe(error)}`);
+      if (error instanceof HttpException) {
+        // A conversation the person cannot read or write looks the same as one that does not exist.
+        reply(ack, { ok: false, code: 'forbidden' });
+      } else {
+        this.logger.error(`A typing event failed: ${describe(error)}`);
+        reply(ack, { ok: false, code: 'unavailable' });
+      }
     }
   }
 
@@ -298,9 +315,16 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, On
   }
 }
 
-/** Answers a client that asked for an acknowledgement; a client that did not gets nothing. */
-function reply(ack: unknown, body: object): void {
-  if (typeof ack === 'function') (ack as (body: object) => void)(body);
+/** Answers a client that asked for an acknowledgement; a client that did not gets nothing. The body is checked against `chatAckSchema`. */
+function reply(ack: unknown, body: ChatAck): void {
+  if (typeof ack === 'function') (ack as (body: ChatAck) => void)(chatAckSchema.parse(body));
+}
+
+/** The 401 and 403 of the authenticator are the client's; any other error is a failure of the server. */
+function refusalFor(error: unknown): 'unauthorized' | 'forbidden' | 'unavailable' {
+  if (error instanceof ForbiddenException) return 'forbidden';
+  if (error instanceof UnauthorizedException) return 'unauthorized';
+  return 'unavailable';
 }
 
 function describe(error: unknown): string {

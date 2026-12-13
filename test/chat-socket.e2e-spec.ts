@@ -229,5 +229,7 @@ describe('chat: socket', () => {
     const doc = (await request(app.getHttpServer()).get('/docs/openapi.json').expect(200)).body as OpenAPIObject;
     expect(doc.components?.schemas).toHaveProperty('ChatEvent');
     expect(doc.components?.schemas).toHaveProperty('ChatTypingEvent');
+    for (const name of ['ChatReady', 'ChatRefusal', 'ChatAck']) expect(doc.components?.schemas).toHaveProperty(name);
+    expect(doc.info.description).toContain('Chat socket');
   });
 });

@@ -33,6 +33,18 @@ const photoContentTypeSchema = contentTypeSchema.refine((type) => PHOTO_CONTENT_
   message: `must be one of ${PHOTO_CONTENT_TYPES.join(', ')}`,
 });
 
+/**
+ * The kind of a file a partner uploads, which cannot choose one: images by type, PDF, text, Word and spreadsheet
+ * types as documents, anything else as other. Never a design.
+ */
+export function kindForContentType(contentType: string): 'image' | 'document' | 'other' {
+  if (PHOTO_CONTENT_TYPES.includes(contentType)) return 'image';
+  if (contentType === 'application/pdf' || contentType.startsWith('text/') || contentType === 'application/msword' || contentType.startsWith('application/vnd.')) {
+    return 'document';
+  }
+  return 'other';
+}
+
 const idSchema = z.uuid();
 
 /** The size limit is configuration (FILE_MAX_BYTES), so the body schemas are built per instance. */

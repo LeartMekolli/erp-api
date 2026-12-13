@@ -39,6 +39,16 @@ const PROBLEM_SCHEMA: SchemaObject = {
   additionalProperties: true,
 };
 
+/** The chat socket is not a route, so its messages are described here and its shapes are components. */
+const CHAT_SOCKET_DESCRIPTION = `## Chat socket
+
+Socket.IO, namespace \`/chat\`, with the access token in \`handshake.auth.token\`. Wait for \`ready\` before sending anything.
+
+- \`ready\` (server to client, once the socket is accepted): \`ChatReady\`.
+- \`error\` (server to client, just before it disconnects the socket): \`ChatRefusal\`. \`unauthorized\` is a bad, expired or revoked token or an inactive person; \`forbidden\` a suspended workspace or a platform token; \`token_expired\` and \`revoked\` come from the 60-second re-check; \`unavailable\` is a failure on the server (try again later).
+- \`event\` (server to client): \`ChatEvent\`, one of the event components.
+- Acknowledgements of the client messages \`auth.refresh\` (\`{ token }\`), \`typing\` (\`{ conversation_id }\`) and \`presence.ping\`: \`ChatAck\`. \`invalid\` is a malformed body, \`forbidden\` a conversation the person cannot write to, \`unauthorized\` a refresh token that is bad, \`unavailable\` a failure on the server.`;
+
 /** The chat socket's events are not routes, so they are documented as schemas: `ChatEvent` and one per event. */
 function chatEventComponents(): Record<string, SchemaObject> {
   return Object.fromEntries(Object.entries(CHAT_EVENT_COMPONENTS).map(([name, schema]) => [name, zodToOpenApi(schema, 'output')]));
@@ -237,7 +247,7 @@ function fillOperation(operation: OperationObject, route: DocumentedRoute, ctx: 
 export function buildOpenApiDocument(app: INestApplication): OpenAPIObject {
   const config = new DocumentBuilder()
     .setTitle('ERP API')
-    .setDescription('Made-to-order production ERP. Log in, paste the access token into Authorize, then try any endpoint.')
+    .setDescription(`Made-to-order production ERP. Log in, paste the access token into Authorize, then try any endpoint.\n\n${CHAT_SOCKET_DESCRIPTION}`)
     .setVersion('0.0.1')
     .addBearerAuth({ type: 'http', scheme: 'bearer', bearerFormat: 'JWT' }, 'bearer')
     .build();

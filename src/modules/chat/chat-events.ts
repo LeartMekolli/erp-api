@@ -38,8 +38,14 @@ export const ChatReadUpdatedEvent = event(
 export const ChatConversationCreatedEvent = event('conversation.created', z.strictObject({ conversation: conversationSchema }));
 export const ChatConversationUpdatedEvent = event('conversation.updated', z.strictObject({ conversation: conversationSchema }));
 export const ChatConversationRemovedEvent = event('conversation.removed', z.strictObject({}));
-/** `conversation_id` is null: the totals cover every conversation of the person. */
-export const ChatUnreadChangedEvent = event('unread.changed', z.strictObject({ totals: unreadTotalsSchema }));
+/**
+ * `conversation_id` is null: the totals cover every conversation the person reads as one organisation. A person of
+ * several partners or customers gets one event per organisation, each with its `organisation_id`; staff get one, with null.
+ */
+export const ChatUnreadChangedEvent = event(
+  'unread.changed',
+  z.strictObject({ organisation_id: z.uuid().nullable(), totals: unreadTotalsSchema }),
+);
 export const ChatTypingEvent = event(
   'typing',
   z.strictObject({ user_id: z.uuid(), name: z.string(), expires_in_ms: z.number().int() }),
@@ -66,8 +72,28 @@ export const chatEventSchema = z.discriminatedUnion('type', [
 ]);
 export type ChatEvent = z.infer<typeof chatEventSchema>;
 
+/** The handshake answer: sent once, when the socket is ready for client events. */
+export const chatReadySchema = z.strictObject({ user_id: z.uuid() });
+export type ChatReady = z.infer<typeof chatReadySchema>;
+
+/** Why the server is about to disconnect a socket (the `error` message). `unavailable` means a server failure: try again later. */
+export const CHAT_REFUSAL_CODES = ['unauthorized', 'forbidden', 'token_expired', 'revoked', 'unavailable'] as const;
+export const chatRefusalSchema = z.strictObject({ code: z.enum(CHAT_REFUSAL_CODES) });
+export type ChatRefusal = z.infer<typeof chatRefusalSchema>;
+
+/** The answer to `auth.refresh`, `typing` and `presence.ping` when the client asks for an acknowledgement. */
+export const CHAT_ACK_CODES = ['invalid', 'forbidden', 'unauthorized', 'unavailable'] as const;
+export const chatAckSchema = z.union([
+  z.strictObject({ ok: z.literal(true) }),
+  z.strictObject({ ok: z.literal(false), code: z.enum(CHAT_ACK_CODES) }),
+]);
+export type ChatAck = z.infer<typeof chatAckSchema>;
+
 /** What `buildOpenApiDocument` adds to `components.schemas`: the union and each member by name. */
 export const CHAT_EVENT_COMPONENTS: Record<string, z.ZodType> = {
+  ChatReady: chatReadySchema,
+  ChatRefusal: chatRefusalSchema,
+  ChatAck: chatAckSchema,
   ChatEvent: chatEventSchema,
   ChatMessageCreatedEvent,
   ChatMessageUpdatedEvent,

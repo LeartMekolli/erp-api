@@ -98,6 +98,48 @@ function invalid(path: string, message: string): BadRequestException {
   return new BadRequestException({ message, errors: [{ path, message }] });
 }
 
+/** What a conversation may hold of a file's owner, looked up once per send and only when a file needs it. */
+class RoomFacts {
+  private orderCustomerId: Promise<string | null> | undefined;
+
+  constructor(
+    private readonly tx: Tx,
+    private readonly conversation: ChatConversation,
+    private readonly readers: Readers,
+  ) {}
+
+  /** A customer's file stays in rooms of that customer's orders; a partner's where only staff and that partner's people read. */
+  async mayHold(ownerType: string | null, ownerId: string | null): Promise<boolean> {
+    if (!ownerId) return true;
+    if (ownerType === 'customer') return ownerId === (await this.customerOfOrder());
+    if (ownerType === 'partner') return this.partnerMayRead(ownerId);
+    return true;
+  }
+
+  private customerOfOrder(): Promise<string | null> {
+    this.orderCustomerId ??= this.conversation.orderId
+      ? this.tx.order.findUnique({ where: { id: this.conversation.orderId }, select: { customerId: true } }).then((order) => order?.customerId ?? null)
+      : Promise.resolve(null);
+    return this.orderCustomerId;
+  }
+
+  private async partnerMayRead(partnerId: string): Promise<boolean> {
+    const { kind } = this.conversation;
+    if (kind === 'order_team') return true;
+    if (kind === 'order_partner') return this.conversation.partnerId === partnerId;
+    if (kind === 'order_customer') return false;
+    // A direct or group conversation: every reader outside staff must be a person of that partner.
+    const outsiders = this.readers.outsiders;
+    if (outsiders.length === 0) return true;
+    if (outsiders.some((reader) => reader.kind !== 'partner')) return false;
+    const members = await this.tx.organisationMembership.findMany({
+      where: { organisationType: 'partner', organisationId: partnerId, userId: { in: outsiders.map((reader) => reader.userId) } },
+      select: { userId: true },
+    });
+    return new Set(members.map((member) => member.userId)).size === outsiders.length;
+  }
+}
+
 function messageEvent(type: EventType, conversationId: string, message: ChatMessageView): ChatEvent {
   switch (type) {
     case 'message.created':
@@ -317,7 +359,7 @@ export class MessagesService {
       const readers = await this.access.readers(tx, conversation.id);
       const mentionable = new Set([viewer.userId, ...readers.staff, ...readers.outsiders.map((reader) => reader.userId)]);
       await this.requireTokens(tx, viewer, conversation, parsed, mentionable, NOTHING_KNOWN);
-      const fileIds = await this.requireFiles(tx, viewer, input.attachments ?? []);
+      const fileIds = await this.requireFiles(tx, viewer, conversation, readers, input.attachments ?? []);
 
       // The message's own time and the conversation's `last_message_at` are one instant: the list's cursor depends on it.
       const at = new Date();
@@ -611,21 +653,30 @@ export class MessagesService {
   }
 
   /**
-   * Uploaded versions of the workspace, in order, each once; the first one not found is `attachments.N`. Staff may attach
-   * any of the workspace's files, like order comments; a partner or customer person only their own uploads.
+   * Uploaded versions of the workspace, in order, each once; the first one not allowed is `attachments.N`, the same 404
+   * as one that does not exist. A partner or customer person attaches only their own uploads. Staff attach their own
+   * uploads, or any other version with `file.read`; and a file owned by a customer goes only into a conversation of an
+   * order of that customer, one owned by a partner only where nobody but staff and that partner's people read.
    */
-  private async requireFiles(tx: Tx, viewer: ChatViewer, ids: string[]): Promise<string[]> {
+  private async requireFiles(tx: Tx, viewer: ChatViewer, conversation: ChatConversation, readers: Readers, ids: string[]): Promise<string[]> {
     const unique = [...new Set(ids)];
+    const versions = await tx.fileVersion.findMany({
+      where: { id: { in: unique }, status: { notIn: ['pending', 'completing'] }, file: { status: { not: 'removed' } } },
+      select: { id: true, uploadedByUserId: true, file: { select: { ownerType: true, ownerId: true } } },
+    });
+    const byId = new Map(versions.map((version) => [version.id, version]));
+    const canReadFiles = viewer.kind === 'staff' && viewer.permissions.has('file.read');
+    const room = new RoomFacts(tx, conversation, readers);
+
     for (const [index, id] of unique.entries()) {
-      const version = await tx.fileVersion.findFirst({
-        where: {
-          id,
-          status: { notIn: ['pending', 'completing'] },
-          ...(viewer.kind === 'staff' ? {} : { uploadedByUserId: viewer.userId }),
-        },
-        select: { id: true },
-      });
-      if (!version) {
+      const version = byId.get(id);
+      let allowed = version !== undefined;
+      if (version) {
+        const own = version.uploadedByUserId === viewer.userId;
+        if (viewer.kind !== 'staff') allowed = own;
+        else allowed = (own || canReadFiles) && (await room.mayHold(version.file.ownerType, version.file.ownerId));
+      }
+      if (!allowed) {
         throw new NotFoundException({ message: 'File not found', errors: [{ path: `attachments.${index}`, message: 'not found' }] });
       }
     }

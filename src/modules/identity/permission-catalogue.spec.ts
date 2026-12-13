@@ -51,6 +51,7 @@ describe('permission catalogue', () => {
         'credit.grant',
         'report.export',
         'plan.write',
+        'chat.moderate',
       ].sort(),
     );
   });

@@ -321,7 +321,7 @@ export const PERMISSION_CATALOGUE = {
     area: 'chat',
     name: 'Moderate chat',
     description: "Lets someone delete other people's messages and remove people from groups.",
-    sensitive: false,
+    sensitive: true,
     requires: [],
   },
   'chat.inbox': {

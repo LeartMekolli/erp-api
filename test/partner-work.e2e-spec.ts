@@ -641,6 +641,19 @@ describe('partners: working their jobs', () => {
       const response = await tenant.castcoPerson.post(moves, { ...finalQc, photo_file_version_ids: [photo] });
       expect({ photo, status: response.status }).toEqual({ photo, status: 404 });
     }
+    // Its own document is no photo either: a move takes only images.
+    const files = `/partner-portal/partners/${tenant.castco}/files`;
+    const pdf = { name: 'sheet.pdf', content_type: 'application/pdf', size: PHOTO_BYTES.length };
+    const started = (await tenant.castcoPerson.post(files, pdf).expect(201)).body as {
+      file: { id: string };
+      version: { id: string };
+      upload: { url: string; headers: Record<string, string> };
+    };
+    const put = await putToSignedUrl(started.upload.url, PHOTO_BYTES, started.upload.headers);
+    await put.arrayBuffer();
+    await tenant.castcoPerson.post(`${files}/${started.file.id}/versions/${started.version.id}/complete`).expect(200);
+    await tenant.castcoPerson.post(moves, { ...finalQc, photo_file_version_ids: [started.version.id] }).expect(404);
+
     // Nothing moved.
     expect((await pieces(tenant, tenant.accepted.group)).every((piece) => piece.step_key === 'final_qc')).toBe(true);
 
