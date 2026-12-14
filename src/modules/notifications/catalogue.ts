@@ -901,6 +901,8 @@ export const EVENTS = {
       link: { sample: 'https://acme.example/chat/01900000-0000-7000-8000-000000000001', url: true, required: true },
       conversation_id: { sample: '01900000-0000-7000-8000-000000000001' },
       message_id: { sample: '01900000-0000-7000-8000-000000000002' },
+      // The thread the message is a reply in; empty for a message of the main timeline.
+      thread_root_id: { sample: '01900000-0000-7000-8000-000000000003' },
     },
     defaults: {
       en: {
@@ -921,6 +923,8 @@ export const EVENTS = {
       link: { sample: 'https://acme.example/chat/01900000-0000-7000-8000-000000000001', url: true, required: true },
       conversation_id: { sample: '01900000-0000-7000-8000-000000000001' },
       message_id: { sample: '01900000-0000-7000-8000-000000000002' },
+      // The thread the message is a reply in; empty for a message of the main timeline.
+      thread_root_id: { sample: '01900000-0000-7000-8000-000000000003' },
     },
     defaults: {
       en: {
@@ -941,6 +945,8 @@ export const EVENTS = {
       link: { sample: 'https://acme.example/chat/01900000-0000-7000-8000-000000000001', url: true, required: true },
       conversation_id: { sample: '01900000-0000-7000-8000-000000000001' },
       message_id: { sample: '01900000-0000-7000-8000-000000000002' },
+      // The thread the message is a reply in; empty for a message of the main timeline.
+      thread_root_id: { sample: '01900000-0000-7000-8000-000000000003' },
     },
     defaults: {
       en: {

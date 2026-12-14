@@ -264,6 +264,8 @@ export class ChatNotifier {
           link,
           conversation_id: context.conversation.id,
           message_id: context.messageId,
+          // Empty outside a thread: variables are strings. The feed turns it into null.
+          thread_root_id: context.threadRootId ?? '',
         },
       });
     }

@@ -25,8 +25,11 @@ export const feedEntrySchema = z.strictObject({
   job: z.strictObject({ id: z.uuid(), partner_id: z.uuid() }).nullable(),
   /** The payout a notice is about, with the partner it was paid to, so the app can open that partner's earnings; null for any other notice. */
   payout: z.strictObject({ id: z.uuid(), partner_id: z.uuid() }).nullable(),
-  /** The conversation and message a chat notice is about, so the app can open it; null for any other notice. */
-  chat: z.strictObject({ conversation_id: z.uuid(), message_id: z.uuid() }).nullable(),
+  /**
+   * The conversation and message a chat notice is about, so the app can open it; null for any other notice.
+   * `thread_root_id` is the thread a reply sits in (it is not on the conversation's timeline), null outside a thread.
+   */
+  chat: z.strictObject({ conversation_id: z.uuid(), message_id: z.uuid(), thread_root_id: z.uuid().nullable() }).nullable(),
   title: z.string(),
   body: z.string(),
   created_at: z.string(),
@@ -37,8 +40,13 @@ export type FeedEntry = z.infer<typeof feedEntrySchema>;
 /** The conversation and message a `chat.*` notice kept in its payload; null for any other notice. */
 function chatOf(eventKey: string, payload: unknown): FeedEntry['chat'] {
   if (!eventKey.startsWith('chat.')) return null;
-  const kept = z.object({ conversation_id: z.uuid(), message_id: z.uuid() }).safeParse(payload);
-  return kept.success ? { conversation_id: kept.data.conversation_id, message_id: kept.data.message_id } : null;
+  const kept = z
+    .object({ conversation_id: z.uuid(), message_id: z.uuid(), thread_root_id: z.union([z.uuid(), z.literal('')]).optional() })
+    .safeParse(payload);
+  if (!kept.success) return null;
+  // Notices raised before the thread was kept have no `thread_root_id`.
+  const { conversation_id, message_id, thread_root_id } = kept.data;
+  return { conversation_id, message_id, thread_root_id: thread_root_id || null };
 }
 
 /** How many of your entries are unread, for the bell. */

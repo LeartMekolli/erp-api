@@ -25,7 +25,7 @@ interface FeedItem {
   event_key: string;
   title: string;
   body: string;
-  chat: { conversation_id: string; message_id: string } | null;
+  chat: { conversation_id: string; message_id: string; thread_root_id: string | null } | null;
 }
 
 /** Mention, @everyone, inbox and unread-email notices of chat, through the worker, the feed and Mailpit. */
@@ -138,10 +138,26 @@ describe('chat: notifications', () => {
       const sent = (await say(w.staff, team.id, `Please look, <@${grace.id}>`)).body as { id: string };
 
       const [entry] = await feedOf(grace.api, 'chat.mentioned');
-      expect(entry.chat).toEqual({ conversation_id: team.id, message_id: sent.id });
+      expect(entry.chat).toEqual({ conversation_id: team.id, message_id: sent.id, thread_root_id: null });
       expect(entry.title).toBe(`Test User mentioned you in Order ${team.order?.number}`);
       expect(entry.body).toContain('Please look, @Grace');
       expect(await raised(w.id, w.ownerId, 'chat.mentioned')).toBe(0);
+    });
+
+    it('names the thread of a mention made in a thread reply', async () => {
+      const w = await workspace();
+      const { team } = await orderRooms(w);
+      const grace = await staffMember(w.id, 'Grace', 'owner');
+
+      const root = (await say(w.staff, team.id, 'Polish check')).body as { id: string };
+      const reply = (
+        await w.staff
+          .post(`/chat/conversations/${team.id}/messages`, { body: `Over to you, <@${grace.id}>`, thread_root_id: root.id })
+          .expect(201)
+      ).body as { id: string };
+
+      const [entry] = await feedOf(grace.api, 'chat.mentioned');
+      expect(entry.chat).toEqual({ conversation_id: team.id, message_id: reply.id, thread_root_id: root.id });
     });
 
     it('does not notify a person who mentions themselves', async () => {
