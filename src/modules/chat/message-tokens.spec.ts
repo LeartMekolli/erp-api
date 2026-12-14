@@ -1,4 +1,4 @@
-import { parseTokens, plainBody } from './message-tokens';
+import { parseTokens, plainBody, readableBody } from './message-tokens';
 
 const USER = '0195f3a2-7c1e-7a10-8b3d-1c2d3e4f5a6b';
 const OTHER = '0195f3a2-7c1e-7a10-8b3d-1c2d3e4f5a6c';
@@ -32,5 +32,19 @@ describe('plainBody', () => {
   it('writes names for mentions, "an order" for references and one line', () => {
     const names = new Map([[USER, 'Ana']]);
     expect(plainBody(`Hi  <@${USER}>\n<!everyone> <@${OTHER}> <#order:${ORDER}>`, names)).toBe('Hi @Ana @everyone @someone an order');
+  });
+});
+
+describe('readableBody', () => {
+  const mentions = [{ user_id: USER, name: 'Ana' }];
+
+  it('writes names, @everyone and the order number the reader has, as one line', () => {
+    const view = { body: `Hi  <@${USER}>\n<!everyone> <@${OTHER}> see <#order:${ORDER}>`, mentions, references: [{ id: ORDER, number: 1001 }] };
+    expect(readableBody(view)).toBe('Hi @Ana @everyone @someone see #1001');
+  });
+
+  it('says "an order" when the reader has no number, or only the redacted token', () => {
+    expect(readableBody({ body: `see <#order:${ORDER}>`, mentions, references: [{ id: ORDER, number: null }] })).toBe('see an order');
+    expect(readableBody({ body: 'see <#order> now', mentions, references: [] })).toBe('see an order now');
   });
 });

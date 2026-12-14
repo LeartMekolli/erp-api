@@ -141,11 +141,13 @@ describe('chat: search', () => {
 
     const staff = await search(a, '?q=porosity');
     expect(staff.data[0].message.references).toEqual([{ type: 'order', id: other.id, number: other.number }]);
+    // The snippet reads as the message does: staff see the order's number, never its token.
+    expect(staff.data[0].snippet).toContain(`<<porosity>> as #${other.number} so the tooling is shared`);
 
     const seen = await search(castco.api, '?q=porosity');
     expect(idsOf(seen)).toEqual([message.id]);
     expect(seen.data[0].message).toMatchObject({ body: 'Same porosity as <#order> so the tooling is shared', references: [] });
-    expect(seen.data[0].snippet).toContain('<<porosity>>');
+    expect(seen.data[0].snippet).toContain('<<porosity>> as an order so the tooling is shared');
     expect(JSON.stringify(seen)).not.toContain(other.id);
     expect(JSON.stringify(seen)).not.toContain(order.id);
 
@@ -155,6 +157,20 @@ describe('chat: search', () => {
     // A partner has no order id to filter by: an empty page, whichever order it is.
     expect(await search(castco.api, `?q=porosity&order_id=${order.id}`)).toEqual({ data: [], next_cursor: null });
     expect(await search(castco.api, `?q=porosity&order_id=${other.id}`)).toEqual({ data: [], next_cursor: null });
+  });
+
+  it('cuts the snippet from names, never from inside a mention token', async () => {
+    const w = await workspace();
+    const a = await owner(w);
+    const bea = await member(w, 'Bea');
+    const g = await group(a, 'Foundry', [bea.id]);
+    const words = 'one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen';
+    await sent(a, g.id, { body: `<@${bea.id}> <!everyone> ${words} porosity ${words} <@${bea.id}>` });
+
+    const [hit] = (await search(bea.api, '?q=porosity')).data;
+    expect(hit.snippet).toContain('<<porosity>>');
+    expect(hit.snippet).not.toMatch(/<@|<!|[0-9a-f]{4}-[0-9a-f]{4}/);
+    expect(hit.snippet).not.toContain(bea.id.slice(-12));
   });
 
   it('never finds a deleted message', async () => {

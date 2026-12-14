@@ -38,6 +38,30 @@ export function cutPreview(text: string): string {
   return characters.length > PREVIEW_LENGTH ? characters.slice(0, PREVIEW_LENGTH).join('') : text;
 }
 
+/**
+ * A message as one reader sees it, as one plain line for a search snippet: a mention is `@Name`, `<!everyone>` is
+ * `@everyone`, an order is `#number` when the reader has its number and "an order" otherwise (a partner's body
+ * carries only `<#order>`). Built from the reader's own view of the message, so it holds nothing they may not see.
+ */
+export function readableBody(view: {
+  body: string;
+  mentions: readonly { user_id: string; name: string }[];
+  references: readonly { id: string; number: number | null }[];
+}): string {
+  const names = new Map(view.mentions.map((mention) => [mention.user_id.toLowerCase(), mention.name]));
+  const numbers = new Map(view.references.map((reference) => [reference.id.toLowerCase(), reference.number]));
+  return view.body
+    .replace(new RegExp(`<@(${UUID})>`, 'g'), (_, id: string) => `@${names.get(id.toLowerCase()) ?? 'someone'}`)
+    .replace(/<!everyone>/g, '@everyone')
+    .replace(new RegExp(`<#order:(${UUID})>`, 'g'), (_, id: string) => {
+      const number = numbers.get(id.toLowerCase());
+      return number == null ? 'an order' : `#${number}`;
+    })
+    .replace(/<#order>/g, 'an order')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 /** A body as one plain line for a preview: tokens become names, a run of whitespace one space. Not cut. */
 export function plainBody(body: string, names: ReadonlyMap<string, string>): string {
   return body

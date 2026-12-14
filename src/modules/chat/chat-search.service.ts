@@ -9,6 +9,7 @@ import { ChatAccess } from './chat-access';
 import type { ChatSearchPage } from './chat-response';
 import type { ChatViewer } from './chat-viewer';
 import { ConversationsService } from './conversations.service';
+import { readableBody } from './message-tokens';
 import { MessagesService } from './messages.service';
 
 export const searchQuerySchema = paginationQuerySchema.extend({
@@ -25,11 +26,6 @@ export type SearchQuery = z.infer<typeof searchQuerySchema>;
 const HEADLINE = 'StartSel=<<,StopSel=>>,MaxWords=20,MinWords=8';
 /** An order reference in a body. A partner never receives the id, so it is cut out of what they search and read. */
 const ORDER_TOKEN = '<#order:[0-9a-fA-F-]{36}>';
-
-interface Found {
-  id: string;
-  snippet: string;
-}
 
 /**
  * Full-text search over the messages the caller can read. The conversations come from `ChatAccess.readableWhere`,
@@ -126,8 +122,8 @@ export class ChatSearchService {
         );
       }
 
-      const found = await tx.$queryRaw<Found[]>(Prisma.sql`
-        SELECT m.id, ts_headline('simple', ${text}, ${tsquery}, ${HEADLINE}::text) AS snippet
+      const found = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+        SELECT m.id
         FROM chat_message m
         ${from}
         WHERE ${Prisma.join(conditions, ' AND ')}
@@ -139,23 +135,24 @@ export class ChatSearchService {
 
       const rows = await tx.chatMessage.findMany({ where: { id: { in: page.data.map((hit) => hit.id) } } });
       const rowById = new Map(rows.map((row) => [row.id, row]));
-      const ordered = page.data.flatMap((hit) => {
-        const row = rowById.get(hit.id);
-        return row ? [{ row, snippet: hit.snippet }] : [];
-      });
-      const views = await this.messages.view(
-        tx,
-        viewer,
-        ordered.map((hit) => hit.row),
-      );
+      const ordered = page.data.flatMap((hit) => rowById.get(hit.id) ?? []);
+      const views = await this.messages.view(tx, viewer, ordered);
       const conversationViews = await this.conversations.viewsByIds(tx, viewer, [...new Set(rows.map((row) => row.conversationId))]);
 
       const viewById = new Map(views.map((view) => [view.id, view]));
-      const data = ordered.flatMap((hit) => {
-        const conversation = conversationViews.get(hit.row.conversationId);
-        const message = viewById.get(hit.row.id);
-        return conversation && message ? [{ message, conversation, snippet: hit.snippet }] : [];
+      const hits = ordered.flatMap((row) => {
+        const conversation = conversationViews.get(row.conversationId);
+        const message = viewById.get(row.id);
+        return conversation && message ? [{ message, conversation }] : [];
       });
+      // The snippet is cut from the text the reader sees, never from the raw body, so it never stops inside a token.
+      const texts = hits.map((hit) => readableBody(hit.message));
+      const snippets = await tx.$queryRaw<{ snippet: string }[]>(Prisma.sql`
+        SELECT ts_headline('simple', t.text, ${tsquery}, ${HEADLINE}::text) AS snippet
+        FROM unnest(${texts}::text[]) WITH ORDINALITY AS t(text, n)
+        ORDER BY t.n
+      `);
+      const data = hits.map((hit, index) => ({ ...hit, snippet: snippets[index]?.snippet ?? '' }));
       return { data, next_cursor: page.next_cursor };
     });
   }
