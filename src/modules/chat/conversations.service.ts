@@ -658,6 +658,7 @@ export class ConversationsService {
 
     const now = new Date();
     const staff = viewer.kind === 'staff';
+    const moderator = viewer.kind === 'staff' && viewer.permissions.has('chat.moderate');
     const views: ChatConversationView[] = [];
     for (const row of rows) {
       const kind = row.kind as ConversationKind;
@@ -678,6 +679,8 @@ export class ConversationsService {
         participants: ORDER_KINDS.includes(kind) ? (participants.get(row.id) ?? []).flatMap((user) => personOf(user.id) ?? []) : [],
         other_person: kind === 'direct' ? (row.members.filter((member) => member.userId !== viewer.userId).flatMap((member) => personOf(member.userId) ?? [])[0] ?? null) : null,
         members: person ? present.flatMap((member) => personOf(member.userId) ?? []) : [],
+        // The same rule `removeMember` applies.
+        can_remove_members: kind === 'group' && (row.createdByUserId === viewer.userId || moderator),
         last_message: last
           ? {
               id: last.id,

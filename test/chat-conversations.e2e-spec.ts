@@ -235,13 +235,15 @@ describe('chat: conversations', () => {
       const c = await member(w, 'Cy');
       const created = await group(a, 'Ops', [b.id, c.id]);
 
-      // Bea is a member, not the creator, and holds no chat.moderate.
+      // Bea is a member, not the creator, and holds no chat.moderate: her view says so.
+      expect((await b.api.get(`/chat/conversations/${created.id}`).expect(200)).body).toMatchObject({ can_remove_members: false });
       await b.api.delete(`/chat/groups/${created.id}/members/${c.id}`).expect(403);
 
       const cySocket = connect(c.token);
       await cySocket.ready;
       const removed = await a.delete(`/chat/groups/${created.id}/members/${c.id}`).expect(200);
       expectDocumented(conversationSchema, removed.body);
+      expect(removed.body).toMatchObject({ can_remove_members: true });
       expect((removed.body as ChatConversationView).members.map((person) => person.id).sort()).toEqual([w.ownerId, b.id].sort());
 
       await waitFor(async () =>
@@ -287,9 +289,12 @@ describe('chat: conversations', () => {
       const a = await member(w, 'Creator');
       const b = await member(w, 'Bea');
       const created = await group(a.api, 'Ops', [b.id]);
+      // A creator without chat.moderate may remove; the view tells them.
+      expect((await a.api.get(`/chat/conversations/${created.id}`).expect(200)).body).toMatchObject({ can_remove_members: true });
       // The workspace owner holds chat.moderate.
       const moderator = await owner(w);
-      await moderator.delete(`/chat/groups/${created.id}/members/${b.id}`).expect(200);
+      const removed = await moderator.delete(`/chat/groups/${created.id}/members/${b.id}`).expect(200);
+      expect(removed.body).toMatchObject({ can_remove_members: true });
       await b.api.get(`/chat/conversations/${created.id}`).expect(404);
     });
   });

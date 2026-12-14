@@ -35,6 +35,8 @@ export const conversationSchema = z.strictObject({
   participants: z.array(chatPersonSchema),
   other_person: chatPersonSchema.nullable(),
   members: z.array(chatPersonSchema),
+  /** Whether the caller may remove a group's members: its creator or a moderator. Always false outside groups. */
+  can_remove_members: z.boolean(),
   last_message: z
     .strictObject({
       id: z.uuid(),
