@@ -28,8 +28,11 @@ export const feedEntrySchema = z.strictObject({
   /**
    * The conversation and message a chat notice is about, so the app can open it; null for any other notice.
    * `thread_root_id` is the thread a reply sits in (it is not on the conversation's timeline), null outside a thread.
+   * `partner_id` is the workshop a partner person reads it as, like `job.partner_id`; null for staff and customers.
    */
-  chat: z.strictObject({ conversation_id: z.uuid(), message_id: z.uuid(), thread_root_id: z.uuid().nullable() }).nullable(),
+  chat: z
+    .strictObject({ conversation_id: z.uuid(), message_id: z.uuid(), thread_root_id: z.uuid().nullable(), partner_id: z.uuid().nullable() })
+    .nullable(),
   title: z.string(),
   body: z.string(),
   created_at: z.string(),
@@ -40,13 +43,14 @@ export type FeedEntry = z.infer<typeof feedEntrySchema>;
 /** The conversation and message a `chat.*` notice kept in its payload; null for any other notice. */
 function chatOf(eventKey: string, payload: unknown): FeedEntry['chat'] {
   if (!eventKey.startsWith('chat.')) return null;
+  const idOrEmpty = z.union([z.uuid(), z.literal('')]).optional();
   const kept = z
-    .object({ conversation_id: z.uuid(), message_id: z.uuid(), thread_root_id: z.union([z.uuid(), z.literal('')]).optional() })
+    .object({ conversation_id: z.uuid(), message_id: z.uuid(), thread_root_id: idOrEmpty, partner_id: idOrEmpty })
     .safeParse(payload);
   if (!kept.success) return null;
-  // Notices raised before the thread was kept have no `thread_root_id`.
-  const { conversation_id, message_id, thread_root_id } = kept.data;
-  return { conversation_id, message_id, thread_root_id: thread_root_id || null };
+  // Notices raised before these were kept have no `thread_root_id` or `partner_id`.
+  const { conversation_id, message_id, thread_root_id, partner_id } = kept.data;
+  return { conversation_id, message_id, thread_root_id: thread_root_id || null, partner_id: partner_id || null };
 }
 
 /** How many of your entries are unread, for the bell. */

@@ -266,6 +266,8 @@ export class ChatNotifier {
           message_id: context.messageId,
           // Empty outside a thread: variables are strings. The feed turns it into null.
           thread_root_id: context.threadRootId ?? '',
+          // The workshop the recipient reads it as, so a person of two workshops lands in the right one; empty otherwise.
+          partner_id: viewer.kind === 'partner' ? viewer.partnerId : '',
         },
       });
     }

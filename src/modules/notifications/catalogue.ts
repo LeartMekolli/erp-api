@@ -903,6 +903,8 @@ export const EVENTS = {
       message_id: { sample: '01900000-0000-7000-8000-000000000002' },
       // The thread the message is a reply in; empty for a message of the main timeline.
       thread_root_id: { sample: '01900000-0000-7000-8000-000000000003' },
+      // The workshop a partner person reads the conversation as; empty for staff and customers.
+      partner_id: { sample: '01900000-0000-7000-8000-000000000004' },
     },
     defaults: {
       en: {
@@ -925,6 +927,8 @@ export const EVENTS = {
       message_id: { sample: '01900000-0000-7000-8000-000000000002' },
       // The thread the message is a reply in; empty for a message of the main timeline.
       thread_root_id: { sample: '01900000-0000-7000-8000-000000000003' },
+      // The workshop a partner person reads the conversation as; empty for staff and customers.
+      partner_id: { sample: '01900000-0000-7000-8000-000000000004' },
     },
     defaults: {
       en: {
@@ -947,6 +951,8 @@ export const EVENTS = {
       message_id: { sample: '01900000-0000-7000-8000-000000000002' },
       // The thread the message is a reply in; empty for a message of the main timeline.
       thread_root_id: { sample: '01900000-0000-7000-8000-000000000003' },
+      // The workshop a partner person reads the conversation as; empty for staff and customers.
+      partner_id: { sample: '01900000-0000-7000-8000-000000000004' },
     },
     defaults: {
       en: {

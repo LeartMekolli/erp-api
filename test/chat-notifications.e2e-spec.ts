@@ -25,7 +25,7 @@ interface FeedItem {
   event_key: string;
   title: string;
   body: string;
-  chat: { conversation_id: string; message_id: string; thread_root_id: string | null } | null;
+  chat: { conversation_id: string; message_id: string; thread_root_id: string | null; partner_id: string | null } | null;
 }
 
 /** Mention, @everyone, inbox and unread-email notices of chat, through the worker, the feed and Mailpit. */
@@ -138,7 +138,7 @@ describe('chat: notifications', () => {
       const sent = (await say(w.staff, team.id, `Please look, <@${grace.id}>`)).body as { id: string };
 
       const [entry] = await feedOf(grace.api, 'chat.mentioned');
-      expect(entry.chat).toEqual({ conversation_id: team.id, message_id: sent.id, thread_root_id: null });
+      expect(entry.chat).toEqual({ conversation_id: team.id, message_id: sent.id, thread_root_id: null, partner_id: null });
       expect(entry.title).toBe(`Test User mentioned you in Order ${team.order?.number}`);
       expect(entry.body).toContain('Please look, @Grace');
       expect(await raised(w.id, w.ownerId, 'chat.mentioned')).toBe(0);
@@ -157,7 +157,7 @@ describe('chat: notifications', () => {
       ).body as { id: string };
 
       const [entry] = await feedOf(grace.api, 'chat.mentioned');
-      expect(entry.chat).toEqual({ conversation_id: team.id, message_id: reply.id, thread_root_id: root.id });
+      expect(entry.chat).toEqual({ conversation_id: team.id, message_id: reply.id, thread_root_id: root.id, partner_id: null });
     });
 
     it('does not notify a person who mentions themselves', async () => {
@@ -219,6 +219,9 @@ describe('chat: notifications', () => {
       const shown = JSON.stringify(entry);
       expect(shown).not.toContain(order.id);
       expect(shown).not.toContain(`Order ${order.number}`);
+      // The notice names the workshop it is for, so a person of two workshops opens it in the right one.
+      const [item] = await feedOf(w.castco.person, 'chat.mentioned');
+      expect(item.chat).toMatchObject({ conversation_id: partner.id, thread_root_id: null, partner_id: w.castco.id });
 
       const message = await waitForMessage(email, 10_000, /mentioned you/);
       for (const text of [message.subject, message.text, message.html]) {
