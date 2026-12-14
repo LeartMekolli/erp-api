@@ -218,7 +218,7 @@ export const EVENTS = {
       },
     },
   },
-  // Raised by the measurement job once a version is checksummed and measured (plan S10).
+  // Raised by the measurement job once a version is checksummed and measured (plan S10), only when it has measures.
   'file.measured': {
     audience: { kind: 'uploader' },
     channels: ['email', 'feed'],
