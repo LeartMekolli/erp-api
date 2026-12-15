@@ -108,7 +108,8 @@ export class MeasureHandler implements JobHandler<MeasurePayload>, OnModuleInit 
       throw error;
     }
 
-    if (measured) {
+    // A version with no measures (a photo, a PDF, any chat attachment) has nothing to tell its uploader.
+    if (measured && measured.measures.length > 0) {
       await this.notifyUploader(tenantId, versionId, measured);
     }
   }
@@ -132,10 +133,7 @@ export class MeasureHandler implements JobHandler<MeasurePayload>, OnModuleInit 
     versionId: string,
     measured: { originalName: string; measures: { type: string; value: string; unit: string }[] },
   ): Promise<void> {
-    const summary =
-      measured.measures.length === 0
-        ? 'no measures for this type'
-        : measured.measures.map((measure) => `${measure.type}: ${measure.value} ${measure.unit}`).join(', ');
+    const summary = measured.measures.map((measure) => `${measure.type}: ${measure.value} ${measure.unit}`).join(', ');
     try {
       await this.notifications.raise(
         tenantId,

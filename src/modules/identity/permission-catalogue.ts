@@ -13,6 +13,7 @@ export const PERMISSION_AREAS = [
   { key: 'production', name: 'Production' },
   { key: 'partners', name: 'Partners' },
   { key: 'orders', name: 'Orders' },
+  { key: 'chat', name: 'Chat' },
   { key: 'payments', name: 'Payments' },
   { key: 'reports', name: 'Reports' },
   { key: 'ai', name: 'AI and knowledge' },
@@ -315,6 +316,20 @@ export const PERMISSION_CATALOGUE = {
     description: 'Lets someone write, publish and archive knowledge base articles.',
     sensitive: false,
     requires: [],
+  },
+  'chat.moderate': {
+    area: 'chat',
+    name: 'Moderate chat',
+    description: "Lets someone delete other people's messages and remove people from groups.",
+    sensitive: true,
+    requires: [],
+  },
+  'chat.inbox': {
+    area: 'chat',
+    name: 'Answer partners and customers',
+    description: 'Tells someone when a partner or customer writes in an order chat that no one on staff follows.',
+    sensitive: false,
+    requires: ['order.read'],
   },
 } as const satisfies Record<TenantPermission, PermissionInfo>;
 

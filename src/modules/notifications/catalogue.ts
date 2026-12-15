@@ -218,7 +218,7 @@ export const EVENTS = {
       },
     },
   },
-  // Raised by the measurement job once a version is checksummed and measured (plan S10).
+  // Raised by the measurement job once a version is checksummed and measured (plan S10), only when it has measures.
   'file.measured': {
     audience: { kind: 'uploader' },
     channels: ['email', 'feed'],
@@ -884,6 +884,80 @@ export const EVENTS = {
       en: {
         subject: 'Order {{ number }} is cancelled',
         body: 'Order {{ number }} was not paid in time, so we have cancelled it. You are welcome to order again.',
+      },
+    },
+  },
+  // Chat (chat spec, notifications). The subject is the recipient, who is told; `conversation_id` and `message_id`
+  // are kept for the feed's `chat` field and are not in the default text. For a partner, the label and the excerpt
+  // never name an order.
+  'chat.mentioned': {
+    audience: { kind: 'user' },
+    channels: ['email', 'feed'],
+    subjectType: 'user',
+    variables: {
+      author_name: { sample: 'Ada Lovelace' },
+      conversation_label: { sample: 'Order 1001' },
+      excerpt: { sample: 'Can you check the polish on the second part?' },
+      link: { sample: 'https://acme.example/chat/01900000-0000-7000-8000-000000000001', url: true, required: true },
+      conversation_id: { sample: '01900000-0000-7000-8000-000000000001' },
+      message_id: { sample: '01900000-0000-7000-8000-000000000002' },
+      // The thread the message is a reply in; empty for a message of the main timeline.
+      thread_root_id: { sample: '01900000-0000-7000-8000-000000000003' },
+      // The workshop a partner person reads the conversation as; empty for staff and customers.
+      partner_id: { sample: '01900000-0000-7000-8000-000000000004' },
+    },
+    defaults: {
+      en: {
+        subject: '{{ author_name }} mentioned you in {{ conversation_label }}',
+        body: '{{ author_name }} mentioned you in {{ conversation_label }}:\n\n{{ excerpt }}\n\nOpen the conversation: {{ link }}',
+      },
+    },
+  },
+  // A customer or partner wrote in an order conversation and no staff member follows it.
+  'chat.unanswered': {
+    audience: { kind: 'user' },
+    channels: ['email', 'feed'],
+    subjectType: 'user',
+    variables: {
+      author_name: { sample: 'Luna Jewels' },
+      conversation_label: { sample: 'Order 1001' },
+      excerpt: { sample: 'Could you ship this a day earlier?' },
+      link: { sample: 'https://acme.example/chat/01900000-0000-7000-8000-000000000001', url: true, required: true },
+      conversation_id: { sample: '01900000-0000-7000-8000-000000000001' },
+      message_id: { sample: '01900000-0000-7000-8000-000000000002' },
+      // The thread the message is a reply in; empty for a message of the main timeline.
+      thread_root_id: { sample: '01900000-0000-7000-8000-000000000003' },
+      // The workshop a partner person reads the conversation as; empty for staff and customers.
+      partner_id: { sample: '01900000-0000-7000-8000-000000000004' },
+    },
+    defaults: {
+      en: {
+        subject: 'New message from {{ author_name }} in {{ conversation_label }}',
+        body: '{{ author_name }} wrote in {{ conversation_label }} and nobody is following it yet:\n\n{{ excerpt }}\n\nOpen the conversation: {{ link }}',
+      },
+    },
+  },
+  // A direct message, or a thread reply, still unread ten minutes later by someone who is not online.
+  'chat.unread_message': {
+    audience: { kind: 'user' },
+    channels: ['email'],
+    subjectType: 'user',
+    variables: {
+      author_name: { sample: 'Ada Lovelace' },
+      conversation_label: { sample: 'Ada Lovelace' },
+      excerpt: { sample: 'Are you free for a quick call?' },
+      link: { sample: 'https://acme.example/chat/01900000-0000-7000-8000-000000000001', url: true, required: true },
+      conversation_id: { sample: '01900000-0000-7000-8000-000000000001' },
+      message_id: { sample: '01900000-0000-7000-8000-000000000002' },
+      // The thread the message is a reply in; empty for a message of the main timeline.
+      thread_root_id: { sample: '01900000-0000-7000-8000-000000000003' },
+      // The workshop a partner person reads the conversation as; empty for staff and customers.
+      partner_id: { sample: '01900000-0000-7000-8000-000000000004' },
+    },
+    defaults: {
+      en: {
+        subject: 'Unread message from {{ author_name }}',
+        body: '{{ author_name }} wrote to you in {{ conversation_label }}:\n\n{{ excerpt }}\n\nReply here: {{ link }}',
       },
     },
   },

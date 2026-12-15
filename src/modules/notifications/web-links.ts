@@ -50,6 +50,26 @@ export function partnerPortalLink(target: { webTemplate: string; slug: string },
 }
 
 /**
+ * Where a chat notification opens the conversation: staff in the web app, a partner person in the partner app, a
+ * customer person on the workspace's customer site. A customer of a workspace without a site has no link, so the
+ * notification is not raised for them, as with `identityLink`.
+ */
+export function chatLink(
+  target: { webTemplate: string; slug: string; customerSiteOrigin: string | null },
+  viewer: 'staff' | { partnerId: string } | 'customer',
+  conversationId: string,
+): string | null {
+  const path = `/chat/${conversationId}`;
+  if (viewer === 'customer') {
+    return target.customerSiteOrigin ? `${target.customerSiteOrigin.replace(/\/+$/, '')}${path}` : null;
+  }
+  if (viewer === 'staff') {
+    return `${target.webTemplate.replace('{tenant}', target.slug).replace(/\/+$/, '')}${path}`;
+  }
+  return partnerPortalLink(target, viewer.partnerId, path);
+}
+
+/**
  * The link in an identity email. Customer people go to the workspace's
  * customer site (Customers spec, goal 13), staff to the staff app. A customer
  * of a workspace without a site has no link: the staff app is not theirs, so

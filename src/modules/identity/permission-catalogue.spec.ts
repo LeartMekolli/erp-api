@@ -51,13 +51,14 @@ describe('permission catalogue', () => {
         'credit.grant',
         'report.export',
         'plan.write',
+        'chat.moderate',
       ].sort(),
     );
   });
 
-  it('lists 40 permissions by area order, then in TENANT_PERMISSIONS order', () => {
+  it('lists 42 permissions by area order, then in TENANT_PERMISSIONS order', () => {
     const list = permissionList();
-    expect(list).toHaveLength(40);
+    expect(list).toHaveLength(42);
     expect(permissionListResponseSchema.safeParse({ data: list }).success).toBe(true);
 
     const areaOrder = PERMISSION_AREAS.map((area) => area.key as string);

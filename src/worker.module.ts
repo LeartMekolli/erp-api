@@ -7,6 +7,7 @@ import { JobsWorkerModule } from './jobs/jobs-worker.module';
 import { JobsModule } from './jobs/jobs.module';
 import { AiModule } from './modules/ai/ai.module';
 import { CatalogModule } from './modules/catalog/catalog.module';
+import { ChatModule } from './modules/chat/chat.module';
 import { ClaimsModule } from './modules/claims/claims.module';
 import { CouriersModule } from './modules/couriers/couriers.module';
 import { FilesModule } from './modules/files/files.module';
@@ -45,6 +46,7 @@ import { StorageModule } from './storage/storage.module';
     CouriersModule,
     OrdersModule,
     ClaimsModule,
+    ChatModule,
   ],
 })
 export class WorkerModule {}

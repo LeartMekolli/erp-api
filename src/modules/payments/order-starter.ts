@@ -11,7 +11,7 @@ export interface Started {
   /** Jobs whose workshops are told of them once the transaction has committed. */
   handedOver: string[];
   /** Lines whose workshop was suspended while the order waited: in-house now. */
-  lost: { position: number; partnerName: string }[];
+  lost: { groupId: string; position: number; partnerName: string }[];
 }
 
 /**
@@ -38,6 +38,7 @@ export class OrderStarter {
       number: started.number,
       handedOver: jobs.handedOver,
       lost: jobs.lost.map((job) => ({
+        groupId: job.groupId,
         position: started.lines.find((line) => line.groupIds.includes(job.groupId))?.position ?? 0,
         partnerName: job.partnerName,
       })),
@@ -48,6 +49,8 @@ export class OrderStarter {
   async announce(tenantId: string, started: Started | null): Promise<void> {
     if (!started) return;
     try {
+      // A suspended workshop's job was withdrawn: its conversation goes (never throws).
+      await this.jobs.accessChanged(tenantId, started.lost.map((job) => job.groupId));
       await this.jobs.notifyDirect(tenantId, started.handedOver);
       for (const lost of started.lost) {
         await this.notifications.raise(tenantId, 'order.partner_lost', { type: 'order', id: started.orderId }, {

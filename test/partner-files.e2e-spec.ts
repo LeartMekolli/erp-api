@@ -129,22 +129,25 @@ describe('partner portal: files the partner owns', () => {
     await w.staff.get(`/files/${file.id}/versions/${version.id}/url`).expect(200);
   });
 
-  it('takes only images', async () => {
+  it("sets the kind from the content type, whatever kind is sent, and keeps a file's versions to that kind", async () => {
     const w = await workspace();
 
-    for (const body of [
-      { ...photo, content_type: 'model/stl' },
-      { ...photo, content_type: 'application/pdf' },
-      { ...photo, content_type: 'image/svg+xml' },
-    ]) {
-      const response = await w.castcoPerson.post(files(w.castco), body);
-      expect({ body, status: response.status }).toEqual({ body, status: 400 });
+    const kinds: [string, string][] = [
+      ['image/jpeg', 'image'],
+      ['application/pdf', 'document'],
+      ['text/plain', 'document'],
+      ['model/stl', 'other'],
+    ];
+    for (const [content_type, kind] of kinds) {
+      const started = await w.castcoPerson.post(files(w.castco), { ...photo, content_type, kind: 'design' }).expect(201);
+      expectDocumented(startUploadResponseSchema, started.body);
+      expect({ content_type, kind: (started.body as Started).file.kind }).toEqual({ content_type, kind });
     }
-    const { file } = (await w.castcoPerson.post(files(w.castco), { ...photo, kind: 'design' }).expect(201)).body as Started;
-    // Whatever kind is sent, a partner's file is an image.
-    expect(file.kind).toBe('image');
-    await w.castcoPerson.post(files(w.castco, `/${file.id}/versions`), { ...photo, content_type: 'model/stl' }).expect(400);
+    const { file } = (await w.castcoPerson.post(files(w.castco), photo).expect(201)).body as Started;
+    await w.castcoPerson.post(files(w.castco, `/${file.id}/versions`), { ...photo, content_type: 'application/pdf' }).expect(400);
+    await w.castcoPerson.post(files(w.castco, `/${file.id}/versions`), { ...photo, content_type: 'not a type' }).expect(400);
   });
+
 
   it("keeps a partner to its own files: never another partner's, a customer's or the workspace's", async () => {
     const w = await workspace();

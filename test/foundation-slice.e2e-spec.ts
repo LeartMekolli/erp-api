@@ -6,12 +6,20 @@ import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { newId } from '../src/common/ids/uuid';
 import { PrismaService } from '../src/database/prisma.service';
+import { MEASURERS, NoopMeasurer } from '../src/modules/files/measurers';
+import type { Measurer } from '../src/modules/files/measurers';
 import { TENANT_PERMISSIONS } from '../src/modules/identity/permissions';
 import { hashPassword } from '../src/modules/identity/passwords';
 import { messagesTo, waitForMessage } from './mailpit';
 import { putToSignedUrl } from './storage';
 import { waitFor } from './wait-for';
 import { startTestWorker } from './worker-harness';
+
+const pdfMeasurer: Measurer = {
+  name: 'test-pdf',
+  contentTypes: ['application/pdf'],
+  measure: () => Promise.resolve([{ type: 'page_count', value: '3', unit: 'count' }]),
+};
 
 interface Session {
   access_token: string;
@@ -93,7 +101,8 @@ describe('foundation slice', () => {
     await app.init();
     prisma = moduleRef.get(PrismaService);
 
-    worker = await startTestWorker();
+    // Only measured versions tell their uploader, and no shipped measurer reads PDFs: this one counts three pages.
+    worker = await startTestWorker((builder) => builder.overrideProvider(MEASURERS).useValue([pdfMeasurer, new NoopMeasurer()]));
   });
 
   afterAll(async () => {
@@ -188,7 +197,7 @@ describe('foundation slice', () => {
     expect(ready).toBeDefined();
     const entry = await waitFor(async () => (await feed(owner)).find((item) => item.event_key === 'file.measured'));
     expect(entry.title).toBe('Ready to print: poster.pdf');
-    expect(entry.body).toBe('We checked it. no measures for this type');
+    expect(entry.body).toBe('We checked it. page_count: 3 count');
 
     // 9. A role change writes an audit entry.
     const colleagueEmail = `fs-colleague-${run}@example.test`;

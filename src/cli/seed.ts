@@ -36,6 +36,7 @@ import { createPlatformAdmin } from './platform-admins';
 import { CliModule, runCli } from './run-cli';
 import { seedAi } from './seed-ai';
 import { seedCatalog, seedPlaceholderDesign, seedPrivateProduct } from './seed-catalog';
+import { seedChat } from './seed-chat';
 import { seedClaims } from './seed-claims';
 import { seedCustomers } from './seed-customers';
 import { seedDemoOrders } from './seed-demo-orders';
@@ -306,6 +307,15 @@ void runCli(async (app) => {
     new Date(),
   );
   process.stdout.write(`history for demo: created ${history.orders} finished orders and ${history.payouts} partner payouts (${history.pending} pending)\n`);
+
+  // Chat on top of the demo orders: the conversations the orders made, plus direct ones and a group. It
+  // needs the demo owner, which exists only once invited unless DEMO_PASSWORD is set.
+  const chat = await seedChat(prisma, demo.id);
+  process.stdout.write(
+    chat.messages > 0
+      ? `chat for demo: wrote ${chat.messages} messages\n`
+      : 'chat for demo: nothing written (already seeded, or the demo owner does not exist yet; run the seed again once it does)\n',
+  );
 
   // Audited as the demo's catalog user, which can't sign in, like the catalog's uploads.
   const plans = await seedPlans(

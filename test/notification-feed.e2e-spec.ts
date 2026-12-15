@@ -105,6 +105,7 @@ describe('notification feed', () => {
       subject: { type: 'user', id: me.userId },
       job: null,
       payout: null,
+      chat: null,
       title: 'Third',
       body: 'Third body',
       created_at: expect.any(String),

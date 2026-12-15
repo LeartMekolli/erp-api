@@ -24,6 +24,7 @@ import { Prisma } from '../../generated/prisma/client';
 import type { Order, Quote, Shipment, ShippingMethod } from '../../generated/prisma/client';
 import { AuditService } from '../audit/audit.service';
 import type { AuditInput } from '../audit/audit.service';
+import { OrderAccessEvents } from '../chat/order-access-events';
 import { CourierAccountService } from '../couriers/courier-account.service';
 import type { Parcel, TrackingStatus } from '../couriers/courier-provider';
 import { RatesService } from '../couriers/rates.service';
@@ -338,6 +339,7 @@ export class OrdersService {
     private readonly courierAccounts: CourierAccountService,
     private readonly shipments: ShipmentsService,
     private readonly states: OrderStatesService,
+    private readonly chatEvents: OrderAccessEvents,
   ) {}
 
   onModuleInit(): void {
@@ -515,6 +517,10 @@ export class OrdersService {
     afterCommit = [
       ...afterCommit,
       async () => {
+        // The order's customer room was made by the database trigger; the customer's open portal learns of it live.
+        await this.chatEvents.orderPlaced(auth.tenantId, placed.id);
+      },
+      async () => {
         await this.notifications.raise(auth.tenantId, 'order.placed', subject, { number });
       },
       async () => {
@@ -673,6 +679,11 @@ export class OrdersService {
     }
   }
 
+  /** The steps the cancelled jobs' modules asked for, once the cancel has committed (a partner is told its conversation is gone). */
+  private async runAfterCancel(orderId: string, steps: (() => Promise<void>)[]): Promise<void> {
+    for (const step of steps) await this.afterCommit(orderId, step);
+  }
+
   /** Orders as the filters, search and sort pick them, a page at a time (Orders list spec, goals 8 and 9). */
   async list(tenantId: string, query: OrderListQuery): Promise<Page<OrderResponse>> {
     const secret = this.config.get('APP_SECRET');
@@ -777,6 +788,7 @@ export class OrdersService {
    */
   async cancel(auth: Pick<TenantAuth, 'tenantId' | 'userId' | 'permissions'>, id: string, body: CancelOrder): Promise<OrderResponse> {
     let afterRefund = null as (() => Promise<void>) | null;
+    const afterCancel: (() => Promise<void>)[] = [];
     let cancelled = await this.prisma.inTenant(auth.tenantId, async (tx) => {
       const order = await this.lockOrder(tx, id);
       const paidLeft = (await this.paymentHooks.paidLeft?.(tx, id)) ?? new Prisma.Decimal(0);
@@ -789,7 +801,7 @@ export class OrdersService {
           errors: [{ path: 'refund.amount', message: `required: up to ${paidLeft.toFixed(2)}, or 0.00 to refund nothing` }],
         });
       }
-      const response = await this.cancelLines(tx, auth, order, body);
+      const response = await this.cancelLines(tx, auth, order, body, undefined, afterCancel);
       const amount = new Prisma.Decimal(body.refund?.amount ?? 0);
       if (amount.gt(0) && this.paymentHooks.refund) {
         afterRefund = await this.paymentHooks.refund(tx, { tenantId: auth.tenantId, orderId: id, amount, reason: body.reason, userId: auth.userId });
@@ -797,6 +809,7 @@ export class OrdersService {
       return response;
     });
     await this.afterPaymentChange(auth.tenantId, id);
+    await this.runAfterCancel(id, afterCancel);
     if (afterRefund) {
       await this.afterCommit(id, afterRefund);
       // A refund outside the provider has succeeded already: answer the order with it.
@@ -819,6 +832,7 @@ export class OrdersService {
    * gets back everything left of what it paid.
    */
   async customerCancel(auth: CustomerAuth, id: string, body: CustomerCancelOrder): Promise<CustomerOrderResponse> {
+    const afterCancel: (() => Promise<void>)[] = [];
     const afterRefund = await this.prisma.inTenant(auth.tenantId, async (tx) => {
       await this.customerOrder(tx, auth.customerId, id);
       const order = await this.lockOrder(tx, id);
@@ -832,13 +846,14 @@ export class OrdersService {
       if (await tx.transition.findFirst({ where: { workOrder: { groupId: { in: groupIds } } }, select: { id: true } })) {
         throw new ConflictException('Production has started on this order: please contact us to cancel it');
       }
-      await this.cancelLines(tx, auth, order, { reason: body.reason });
+      await this.cancelLines(tx, auth, order, { reason: body.reason }, undefined, afterCancel);
       // Whatever is left of what was paid goes back (Payments spec).
       const paidLeft = (await this.paymentHooks.paidLeft?.(tx, id)) ?? new Prisma.Decimal(0);
       if (!paidLeft.gt(0) || !this.paymentHooks.refund) return null;
       return this.paymentHooks.refund(tx, { tenantId: auth.tenantId, orderId: id, amount: paidLeft, reason: body.reason, userId: auth.userId });
     });
     await this.afterPaymentChange(auth.tenantId, id);
+    await this.runAfterCancel(id, afterCancel);
     if (afterRefund) await this.afterCommit(id, afterRefund);
     return this.customerGet(auth.tenantId, auth.customerId, id);
   }
@@ -849,13 +864,15 @@ export class OrdersService {
    * false. Its pieces' cancellations name the person who placed it, as every transition names a user.
    */
   async cancelUnpaid(tenantId: string, orderId: string): Promise<boolean> {
+    const afterCancel: (() => Promise<void>)[] = [];
     const cancelled = await this.prisma.inTenant(tenantId, async (tx) => {
       const order = await this.lockOrder(tx, orderId);
       if (order.cancelledAt || order.productionStartedAt || !order.payBy || order.payBy > new Date()) return null;
-      return this.cancelLines(tx, { tenantId, userId: order.placedByUserId }, order, { reason: NOT_PAID_IN_TIME }, { type: 'system' });
+      return this.cancelLines(tx, { tenantId, userId: order.placedByUserId }, order, { reason: NOT_PAID_IN_TIME }, { type: 'system' }, afterCancel);
     });
     if (!cancelled) return false;
     await this.afterPaymentChange(tenantId, orderId);
+    await this.runAfterCancel(orderId, afterCancel);
     await this.afterCommit(orderId, async () => {
       await this.notifications.raise(tenantId, 'order.unpaid_cancelled', { type: 'order', id: orderId }, { number: String(cancelled.number) });
     });
@@ -948,6 +965,8 @@ export class OrdersService {
     order: Order,
     body: CancelOrder,
     actor?: AuditInput['actor'],
+    /** Filled with what the cancelled jobs' modules want done once the caller's transaction has committed. */
+    afterCancel: (() => Promise<void>)[] = [],
   ): Promise<OrderResponse> {
     if (order.shippedAt) {
       throw new ConflictException('A shipped order cannot be cancelled');
@@ -987,7 +1006,7 @@ export class OrdersService {
       return entry && { amount: entry.amount, reason: entry.reason };
     };
     // A line's own group and its parts' (Orders spec, goal 6), each letting go of its own partner.
-    await this.workOrders.cancelGroups(
+    afterCancel.push(...(await this.workOrders.cancelGroups(
       tx,
       chosen.flatMap((line) => [
         ...(line.groupId ? [{ id: line.groupId, partnerOwed: owedFor(line.position, undefined) }] : []),
@@ -995,7 +1014,7 @@ export class OrdersService {
       ]),
       auth.userId,
       body.reason,
-    );
+    )));
     await tx.orderLine.updateMany({ where: { id: { in: chosen.map((line) => line.id) } }, data: { cancelledAt: now } });
     const left = lines.length - lines.filter((line) => line.cancelledAt).length - chosen.length;
     const updated = left === 0 ? await tx.order.update({ where: { id: order.id }, data: { cancelledAt: now, cancelReason: body.reason } }) : order;

@@ -6,6 +6,8 @@ import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { newId } from '../src/common/ids/uuid';
 import { PrismaService } from '../src/database/prisma.service';
+import { JobsService } from '../src/jobs/jobs.service';
+import { buildJobId } from '../src/jobs/registry';
 import { AccessTokenService } from '../src/modules/identity/access-token.service';
 import { MEASURERS, NoopMeasurer } from '../src/modules/files/measurers';
 import type { Measurer } from '../src/modules/files/measurers';
@@ -128,15 +130,23 @@ describe('files: the uploader is told when a file is measured', () => {
     expect(feed[0].body).toContain('Measures: page_count: 3 count');
   });
 
-  it('says so when the type has no measures', async () => {
+  it('tells nobody when the type has no measures (a photo or document sent in chat)', async () => {
     const tenant = await freshTenant();
     const text = await uploaded(tenant.uploader.token, 'notes.txt', 'text/plain');
 
     await complete(tenant.uploader.token, text.fileId, text.versionId);
 
-    const message = await waitForMessage(tenant.uploader.email);
-    expect(message.subject).toBe('notes.txt is ready');
-    expect(message.text).toContain('Measures: no measures for this type');
+    // The job is queued before `complete` answers and removed once its run, notification included, is over.
+    const jobs = app.get(JobsService);
+    const jobId = buildJobId('file.measure', [text.versionId]);
+    await waitFor(async () => ((await jobs.queue('files').getJob(jobId)) ? undefined : true), 10_000);
+    const version = await prisma.inTenant(tenant.id, (tx) => tx.fileVersion.findUniqueOrThrow({ where: { id: text.versionId } }));
+    expect(version.status).toBe('measured');
+    const notifications = await prisma.inTenant(tenant.id, (tx) =>
+      tx.notification.findMany({ where: { eventKey: 'file.measured', subjectId: text.versionId } }),
+    );
+    expect(notifications).toEqual([]);
+    expect(await messagesTo(tenant.uploader.email)).toHaveLength(0);
   });
 
   it("uses the tenant's override", async () => {

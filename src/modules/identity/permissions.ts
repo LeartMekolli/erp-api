@@ -63,6 +63,10 @@ export const TENANT_PERMISSIONS = [
   'ai.use',
   // Writing, publishing and archiving knowledge base articles.
   'knowledge.write',
+  // Chat (Chat spec). Sensitive: deletes others' messages and removes people from groups.
+  'chat.moderate',
+  // Is told about partner and customer messages no staff member has answered.
+  'chat.inbox',
 ] as const;
 
 /** Held only by platform admins, through platform-scoped tokens (ADR 0001). */

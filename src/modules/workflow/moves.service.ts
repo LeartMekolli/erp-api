@@ -300,14 +300,15 @@ export class MovesService {
         throw new BadRequestException({ message: 'The move does not pass the QC gate', errors: problems });
       }
 
-      // A partner attaches only photos it owns; another owner's look like no photo at all.
+      // A partner attaches only photos it owns, and only images (its files may also be documents for chat);
+      // another owner's, or a document, look like no photo at all.
       const photoIds = body.photo_file_version_ids ?? [];
       if (photoIds.length > 0) {
         const found = await tx.fileVersion.count({
           where: {
             id: { in: photoIds },
             status: { in: ATTACHABLE },
-            ...(scope ? { file: { ownerType: 'partner', ownerId: scope.partnerId, status: { not: 'removed' } } } : {}),
+            ...(scope ? { file: { ownerType: 'partner', ownerId: scope.partnerId, kind: 'image', status: { not: 'removed' } } } : {}),
           },
         });
         if (found !== photoIds.length) {
